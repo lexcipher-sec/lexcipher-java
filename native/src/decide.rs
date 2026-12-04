@@ -785,22 +785,31 @@ fn composite(p: &Payload, u: &str, class: AlgClass) -> Option<Decision> {
             }
             t if t.starts_with("RSA") => {
                 let bits: i64 = t[3..].parse().unwrap_or(0);
-                let purpose = match class {
-                    AlgClass::Keymgmt => "KEYGEN",
-                    AlgClass::Signature => "SIGNING",
-                    _ => "ENCRYPTION",
-                };
-                ds.push(rsa(
-                    p,
-                    &Query {
-                        op: Op::Rsa,
-                        alg: "RSA",
-                        a: bits,
-                        b: -1,
-                        detail: purpose,
-                    },
-                    bits,
-                ));
+                if bits > 0 {
+                    let purpose = match class {
+                        AlgClass::Keymgmt => "KEYGEN",
+                        AlgClass::Signature => "SIGNING",
+                        _ => "ENCRYPTION",
+                    };
+                    ds.push(rsa(
+                        p,
+                        &Query {
+                            op: Op::Rsa,
+                            alg: "RSA",
+                            a: bits,
+                            b: -1,
+                            detail: purpose,
+                        },
+                        bits,
+                    ));
+                } else {
+                    let c = match class {
+                        AlgClass::Keymgmt => AlgClass::Keymgmt,
+                        AlgClass::Signature => AlgClass::Signature,
+                        _ => AlgClass::AsymCipher,
+                    };
+                    ds.push(table(p, c, lookup(c, "RSA"), "RSA"));
+                }
             }
             t if t.starts_with('P') || t.starts_with("BRAINPOOL") => {
                 if let Some(c) = curve_name(
