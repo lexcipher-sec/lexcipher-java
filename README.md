@@ -38,6 +38,9 @@ whether the signed policy (`policy.bin`) allows it:
 - **Audit first.** Every rule can run in `audit` mode, so a rollout can see what an application
   really uses before anything is blocked.
 
+How algorithms and keys are filtered, in OpenSSL and in Java, is explained in
+[docs/architecture.md](docs/architecture.md).
+
 ## Algorithm coverage
 
 Java and Bouncy Castle name algorithms their own way (`SHA256withRSA`, `PBEWithSHAAnd3-KeyTripleDES-CBC`,
