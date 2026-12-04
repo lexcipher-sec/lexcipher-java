@@ -9,7 +9,7 @@ BC=${1:-1.87}
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/cls" "$W/jars"
 for a in bcprov-jdk18on bcprov-jdk15to18; do
-  curl -sfL -o "$W/jars/$a.jar" "https://repo1.maven.org/maven2/org/bouncycastle/$a/$BC/$a-$BC.jar"
+  curl -sfL --retry 5 --retry-all-errors --retry-delay 3 -o "$W/jars/$a.jar" "https://repo1.maven.org/maven2/org/bouncycastle/$a/$BC/$a-$BC.jar"
 done
 cp tools/inventory/Inventory.java "$W/"
 run() { $ENGINE run --rm -v "$W:/w:Z" -w /w "docker.io/library/eclipse-temurin:$1-jdk" "${@:2}"; }
