@@ -605,6 +605,8 @@ public final class Hooks {
         } finally {
             exit();
         }
+        if (service.regionMatches(true, 0, "Poly1305", 0, 8) && insideChaChaPoly()) return; // the AEAD's MAC
+        if (!detail.contains(";aead") && service.regionMatches(true, 0, "ChaCha", 0, 6) && insideChaChaPoly()) detail += ";aead";
         String root = registrar.substring(0, registrar.length() - "crypto.CryptoServicesRegistrar".length());
         bcAct(props.getClass(), root, BC, service, bits, 0, detail);
     }
@@ -635,7 +637,23 @@ public final class Hooks {
         } finally {
             exit();
         }
+        if (kind.equals("mac") && name.regionMatches(true, 0, "Poly1305", 0, 8) && insideChaChaPoly()) return; // the AEAD's MAC
+        if (!aead && kind.equals("cipher") && name.regionMatches(true, 0, "ChaCha", 0, 6)) aead = insideChaChaPoly();
         bcAct(prim.getClass(), BC_PRIMITIVE, name, keyBits, 0, aead ? kind + ";aead" : kind);
+    }
+
+    /**
+     * BC's {@code ChaCha20Poly1305} keys its ChaCha engine with plain {@code ParametersWithIV},
+     * the same call as raw ChaCha20, and its Poly1305 like a standalone MAC. When the AEAD is on
+     * the stack (any package, shaded too) the engine is decided as ChaCha20-Poly1305 and the
+     * inner Poly1305 is not decided separately.
+     */
+    private static boolean insideChaChaPoly() {
+        for (StackTraceElement e : new Throwable().getStackTrace()) {
+            String c = e.getClassName();
+            if (c.endsWith(".crypto.modes.ChaCha20Poly1305")) return true;
+        }
+        return false;
     }
 
     /** BC {@code HMac.init}: the HMAC rule (digest, key length). */

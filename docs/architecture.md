@@ -285,7 +285,7 @@ the picture is clean.
 | **Inventory** (`tests/inventory/`, `tools/inventory/run.sh`) | Every service name of Temurin 8, 11, 17, 21, 25 and 26 and of Bouncy Castle 1.87 (≈ 1,900 JCA names, 162 BC primitives, 178 BC constraint reports) is listed. CI regenerates it weekly and fails when a JDK or BC release adds a name. |
 | **Coverage test** (`native/tests/coverage.rs`) | Every inventoried name maps to the registry, or matches a family in `tests/inventory/unmapped.txt` with a written reason (algorithms OpenSSL does not have). A pattern that no longer matches anything also fails. |
 | **Composition test** (`native/tests/composition.rs`) | Every part of a name can deny it on its own; names with unknown parts are denied under a deny-by-default policy. |
-| **Integration** (`tests/java/run.sh`, `tests/keycloak/run.sh`) | The agent on Temurin 8 → 26 under four policies (strict, strict without RSA upgrade, audit, invalid signature), 64 cases each including the bypass routes; Keycloak under the audit policy. |
+| **Integration** (`tests/java/run.sh`, `tests/keycloak/run.sh`) | The agent on Temurin 8 → 26 under four policies (strict, strict without RSA upgrade, audit, invalid signature), 66 cases each including the bypass routes; Keycloak under the audit policy. |
 | **Policy authentication** (`native/tests/policy.rs`) | Only files signed by a compiled-in anchor load; tampered, expired, unsigned and wrong-key files do not. |
 | **Fuzzing** (`fuzz/`, weekly + on change) | Any name, any numbers, any policy shape: the engine never panics (it runs inside the JVM). |
 | **Upstream drift** (CI) | The vendored loader and audit modules are byte-identical to the pinned lexcipher-openssl tag. |
@@ -302,7 +302,7 @@ the picture is clean.
 | Fail closed | A policy signed with an unknown key: application crypto denied, `SecureRandom` and the JVM's internals still working. |
 | RSA upgrade | `initialize(2048)` under an enforced 3072 minimum produces 3072-bit keys on JCA and BC; with the upgrade off it is denied. The same holds for `generateKeyPair()` / `genKeyPair()` without `initialize` (provider default size). |
 | TLS cipher suites chosen by the application | 3DES and RC4 suites are removed from `setEnabledCipherSuites` / `SSLParameters` lists under the strict policy; a list of only denied suites is refused; under audit they stay and are reported. |
-| Audit mode | The same 64 cases all pass and are reported (dozens of distinct events). |
+| Audit mode | The same 66 cases all pass and are reported (dozens of distinct events). |
 | A real application (Keycloak 26) | Starts, issues tokens, serves the admin API. Its audit stream shows MD5 and SHA-1 (Liquibase checksums), RSA-2048 realm keys and BLAKE2b (Argon2): why rollouts start in `audit` mode. |
 | Cost (prototype measurement) | 0.4–0.75 s added at start-up (instrumentation); about +0.9 µs per `Cipher` call. |
 

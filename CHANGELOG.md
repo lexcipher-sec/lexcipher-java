@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0-alpha.3] - 2026-12-04
+
 ### Added
 
 - TLS cipher suites chosen by the application (`setEnabledCipherSuites` on sockets, server
@@ -16,6 +18,18 @@ All notable changes to this project are documented here. The format follows
 - Integration tests for `generateKeyPair()` / `genKeyPair()` without `initialize` (JDK and
   Bouncy Castle default sizes); the agent already checks the generated key, so a weak default
   never reaches the application under an enforced policy.
+
+### Fixed
+
+- Bouncy Castle `ChaCha20Poly1305` was refused under a policy that allows ChaCha20-Poly1305
+  but not raw ChaCha20: BC keys the AEAD's ChaCha engine and Poly1305 MAC like standalone
+  primitives. With the AEAD on the stack, the engine is now decided as ChaCha20-Poly1305 and the
+  inner Poly1305 is not decided separately. Raw `ChaCha7539Engine` is still denied.
+
+### Changed
+
+- CI and release: Maven dependencies are cached and the build retries with back-off (Maven
+  Central rate-limits CI runners).
 
 ## [0.1.0-alpha.2] - 2026-12-04
 
@@ -69,6 +83,7 @@ installable package yet.
 
 - `p384` 0.14: avoids `crypto-bigint` 0.5 (RUSTSEC-2026-0387).
 
-[Unreleased]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.2...HEAD
+[Unreleased]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.3...HEAD
+[0.1.0-alpha.3]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.2...v0.1.0-alpha.3
 [0.1.0-alpha.2]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.1...v0.1.0-alpha.2
 [0.1.0-alpha.1]: https://github.com/lexcipher-sec/lexcipher-java/releases/tag/v0.1.0-alpha.1

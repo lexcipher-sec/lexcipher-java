@@ -196,6 +196,15 @@ public class Suite {
         t("app removes BC constraints, then MD5", strict(D), () -> { CryptoServicesRegistrar.setServicesConstraints(null); return new MD5Digest(); });
         t("BC primitives that skip checkConstraints: AsconHash256", strict(D), () -> { dig(new AsconHash256()); return null; });
         t("  ... Poly1305", strict(D), () -> { new Poly1305().init(new KeyParameter(new byte[32])); return null; });
+        // One BC engine is both raw ChaCha20 and the inside of ChaCha20-Poly1305.
+        t("BC ChaCha20Poly1305 (AEAD, allowed)", OK, () -> {
+            org.bouncycastle.crypto.modes.ChaCha20Poly1305 c = new org.bouncycastle.crypto.modes.ChaCha20Poly1305();
+            c.init(true, new ParametersWithIV(new KeyParameter(new byte[32]), new byte[12]));
+            byte[] out = new byte[c.getOutputSize(1)];
+            int n = c.processBytes(new byte[1], 0, 1, out, 0);
+            return n + c.doFinal(out, n);
+        });
+        t("BC ChaCha7539Engine (raw ChaCha20)", strict(D), () -> { new ChaCha7539Engine().init(true, new ParametersWithIV(new KeyParameter(new byte[32]), new byte[12])); return null; });
         t("  ... SipHash", strict(D), () -> { new SipHash().init(new KeyParameter(new byte[16])); return null; });
         t("  ... GOST3412_2015Engine", strict(D), () -> { new GOST3412_2015Engine().init(true, new KeyParameter(new byte[32])); return null; });
 
