@@ -337,28 +337,34 @@ public final class Hooks {
 
     // ------------------------------------------------------------------ RSA upgrade
 
-    private static volatile int rsaMin = -1;
+    // 0 = not read yet, 1 = no minimum (rule not enforced or no policy), 2 = minimum in rsaMin.
+    private static volatile int rsaMinState;
+    private static volatile int rsaMin;
 
-    private static int rsaMin() {
-        int m = rsaMin;
-        if (m < 0) {
-            m = 0;
+    private static boolean hasRsaMin() {
+        int st = rsaMinState;
+        if (st == 0) {
+            st = 1;
             if (policyError == null) {
                 enter();
                 try {
-                    m = Native.rsaKeygenMin();
+                    int m = Native.rsaKeygenMin();
+                    if (m > 0) {
+                        rsaMin = m;
+                        st = 2;
+                    }
                 } finally {
                     exit();
                 }
             }
-            rsaMin = m;
+            rsaMinState = st;
         }
-        return m;
+        return st == 2;
     }
 
     private static int raise(int bits, String who) {
-        if (!rsaUpgrade || bits <= 0) return bits;
-        int min = rsaMin();
+        if (!rsaUpgrade || bits <= 0 || !hasRsaMin()) return bits;
+        int min = rsaMin;
         if (bits >= min) return bits;
         if (log) System.err.println("[lexcipher] upgrade: " + who + " RSA-" + bits + " requested, generating RSA-" + min);
         return min;
