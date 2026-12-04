@@ -37,7 +37,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let (head, rest) = data.split_at(20);
-    let Some(op) = Op::from_i32(i32::from(head[0] % 10) + 1) else { return };
+    let Some(op) = Op::from_i32(i32::from(head[0] % 11) + 1) else { return };
     let mut b = PolicyBuilder::new("fuzz", 1, Backend::Default).unwrap().default_action(mode(head[1]));
     for (i, c) in CLASSES.iter().enumerate() {
         let seed = head[2 + i % 6];

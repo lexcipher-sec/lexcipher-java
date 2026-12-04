@@ -482,7 +482,7 @@ fn no_name_panics_under_any_op() {
         {
             let cols: Vec<&str> = line.split('\t').collect();
             for name in &cols[..2] {
-                for op in 1..=10 {
+                for op in 1..=11 {
                     for (a, b) in [
                         (0, 0),
                         (-1, -1),

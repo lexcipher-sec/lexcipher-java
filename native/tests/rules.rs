@@ -519,3 +519,166 @@ fn composite_rsa_without_bits_does_not_fail_min_bits() {
         Mode::Deny
     );
 }
+
+#[test]
+fn tls_cipher_decomposes_kex_cipher_and_mac() {
+    let all = base_policy();
+    let p_all = all.payload();
+
+    for suite in [
+        "TLS_AES_256_GCM_SHA384",
+        "TLS_CHACHA20_POLY1305_SHA256",
+        "TLS_AES_128_CCM_8_SHA256",
+        "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+        "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+        "TLS_EMPTY_RENEGOTIATION_INFO_SCSV",
+        "TLS_FALLBACK_SCSV",
+    ] {
+        assert_eq!(
+            decide(
+                p_all,
+                &Query {
+                    op: Op::TlsCipher,
+                    alg: suite,
+                    a: 0,
+                    b: 0,
+                    detail: "",
+                },
+            )
+            .mode,
+            Mode::Allow,
+            "expected {suite} to be allowed"
+        );
+    }
+
+    // Denying RC4 blocks TLS_RSA_WITH_RC4_128_SHA
+    let no_rc4 = base_policy()
+        .alg(AlgClass::Cipher, "RC4", AlgMode::Deny)
+        .unwrap();
+    assert_eq!(
+        decide(
+            no_rc4.payload(),
+            &Query {
+                op: Op::TlsCipher,
+                alg: "TLS_RSA_WITH_RC4_128_SHA",
+                a: 0,
+                b: 0,
+                detail: "",
+            },
+        )
+        .mode,
+        Mode::Deny
+    );
+
+    // Denying SHA1 blocks CBC-SHA suites but leaves GCM-SHA256 allowed
+    let no_sha1 = base_policy()
+        .alg(AlgClass::Digest, "SHA1", AlgMode::Deny)
+        .unwrap();
+    assert_eq!(
+        decide(
+            no_sha1.payload(),
+            &Query {
+                op: Op::TlsCipher,
+                alg: "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA",
+                a: 0,
+                b: 0,
+                detail: "",
+            },
+        )
+        .mode,
+        Mode::Deny
+    );
+    assert_eq!(
+        decide(
+            no_sha1.payload(),
+            &Query {
+                op: Op::TlsCipher,
+                alg: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+                a: 0,
+                b: 0,
+                detail: "",
+            },
+        )
+        .mode,
+        Mode::Allow
+    );
+
+    // Denying ECDH blocks TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+    let no_ecdh = base_policy()
+        .alg(AlgClass::KeyExch, "ECDH", AlgMode::Deny)
+        .unwrap();
+    assert_eq!(
+        decide(
+            no_ecdh.payload(),
+            &Query {
+                op: Op::TlsCipher,
+                alg: "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+                a: 0,
+                b: 0,
+                detail: "",
+            },
+        )
+        .mode,
+        Mode::Deny
+    );
+
+    // Denying HMAC blocks non-AEAD CBC suites but leaves AEAD TLS 1.3 suites allowed
+    let no_hmac = base_policy()
+        .alg(AlgClass::Mac, "HMAC", AlgMode::Deny)
+        .unwrap();
+    assert_eq!(
+        decide(
+            no_hmac.payload(),
+            &Query {
+                op: Op::TlsCipher,
+                alg: "TLS_RSA_WITH_AES_256_CBC_SHA256",
+                a: 0,
+                b: 0,
+                detail: "",
+            },
+        )
+        .mode,
+        Mode::Deny
+    );
+    assert_eq!(
+        decide(
+            no_hmac.payload(),
+            &Query {
+                op: Op::TlsCipher,
+                alg: "TLS_AES_256_GCM_SHA384",
+                a: 0,
+                b: 0,
+                detail: "",
+            },
+        )
+        .mode,
+        Mode::Allow
+    );
+}
+
+#[test]
+fn unknown_uses_global_default_action() {
+    for (default, expected) in [
+        (AlgMode::Deny, Mode::Deny),
+        (AlgMode::Audit, Mode::Audit),
+        (AlgMode::Allow, Mode::Allow),
+    ] {
+        let b = PolicyBuilder::new("global-default", 1, Backend::Default)
+            .unwrap()
+            .default_action(default);
+        assert_eq!(
+            decide(
+                b.payload(),
+                &Query {
+                    op: Op::Bc,
+                    alg: "TOTALLY-UNKNOWN-ALG",
+                    a: 0,
+                    b: 0,
+                    detail: "ENCRYPTION",
+                },
+            )
+            .mode,
+            expected
+        );
+    }
+}
