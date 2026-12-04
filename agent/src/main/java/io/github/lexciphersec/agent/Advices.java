@@ -31,6 +31,13 @@ final class Advices {
         }
     }
 
+    static final class TlsSuites {
+        @Advice.OnMethodEnter
+        static void enter(@Advice.Argument(value = 0, readOnly = false) String[] suites) {
+            suites = Hooks.tlsSuites(suites);
+        }
+    }
+
     static final class Spi {
         @Advice.OnMethodExit
         static void exit(@Advice.This Object spi) {

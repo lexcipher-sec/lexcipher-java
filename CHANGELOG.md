@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- TLS cipher suites chosen by the application (`setEnabledCipherSuites` on sockets, server
+  sockets and engines; `SSLParameters.setCipherSuites`) are decided with `Op::TlsCipher`:
+  denied suites are removed, audited suites are reported, and a list with nothing allowed is
+  refused. Layer 1 already kept denied suites out of handshakes; this reports the choice where
+  the application makes it.
 - Integration tests for `generateKeyPair()` / `genKeyPair()` without `initialize` (JDK and
   Bouncy Castle default sizes); the agent already checks the generated key, so a weak default
   never reaches the application under an enforced policy.
