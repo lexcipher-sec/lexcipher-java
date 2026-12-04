@@ -1,0 +1,75 @@
+# fmt, clippy, unit + coverage tests, the algorithm inventory (JDK 8..26 + Bouncy Castle)
+# and the check that the vendored provider modules match the pinned lexcipher-openssl tag.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  schedule:
+    - cron: "41 4 * * 1"   # new JDK / Bouncy Castle releases add algorithms without a change here
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  lint-unit:
+    name: lint + tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: echo "LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with: { components: "rustfmt, clippy" }
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      # Includes tests/coverage.rs (every inventoried name maps or is reviewed) and
+      # tests/composition.rs (every part of a name can deny it).
+      - run: cargo test --workspace --all-features
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coverage-report
+          path: target/coverage-report.tsv
+          if-no-files-found: ignore
+
+  inventory:
+    name: algorithm inventory is current
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Dumps every JCA service of Temurin 8/11/17/21/25/26 and Bouncy Castle, then fails if
+      # tests/inventory/ differs from what is committed (a JDK update added algorithms).
+      - run: ENGINE=docker tools/inventory/run.sh
+      - name: committed inventory matches the JDKs and Bouncy Castle of today
+        run: |
+          if ! git diff --exit-code -- tests/inventory; then
+            echo "::error::the inventory changed: run tools/inventory/run.sh, review the new names, commit"
+            exit 1
+          fi
+
+  upstream:
+    name: vendored provider modules match the pinned tag
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: |
+          tag=$(grep -oP 'lexcipher-openssl", tag = "\K[^"]+' native/Cargo.toml)
+          git clone -q --depth 1 --branch "$tag" https://github.com/lexcipher-sec/lexcipher-openssl /tmp/up
+          for f in audit loader; do
+            diff -u "/tmp/up/crates/lexcipher-provider/src/$f.rs" "native/src/upstream/$f.rs"
+          done
+
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [lint-unit, inventory, upstream]
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          for r in ${{ join(needs.*.result, ' ') }}; do
+            [ "$r" = success ] || { echo "a required job did not succeed: $r"; exit 1; }
+          done

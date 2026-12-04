@@ -1,0 +1,10 @@
+# Default: both maintainers.
+*                       @taha2samy-3 @AboEl3iz
+
+# Security-critical: decision engine, signing keys, inventory, CI. Both owners.
+/native/                @taha2samy-3 @AboEl3iz
+/tests/keys/            @taha2samy-3 @AboEl3iz
+/tests/inventory/       @taha2samy-3 @AboEl3iz
+/tools/                 @taha2samy-3 @AboEl3iz
+/.github/               @taha2samy-3 @AboEl3iz
+/deny.toml              @taha2samy-3 @AboEl3iz

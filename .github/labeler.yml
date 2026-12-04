@@ -1,0 +1,16 @@
+"area: native":
+  - changed-files: [{ any-glob-to-any-file: "native/**" }]
+"area: agent":
+  - changed-files: [{ any-glob-to-any-file: "agent/**" }]
+"area: inventory":
+  - changed-files: [{ any-glob-to-any-file: ["tests/inventory/**", "tools/inventory/**"] }]
+"area: tests":
+  - changed-files: [{ any-glob-to-any-file: "tests/**" }]
+"area: packaging":
+  - changed-files: [{ any-glob-to-any-file: ["packaging/**", ".github/workflows/release.yml"] }]
+"type: ci":
+  - changed-files: [{ any-glob-to-any-file: [".github/**", "renovate.json", "deny.toml"] }]
+"type: docs":
+  - changed-files: [{ any-glob-to-any-file: ["**/*.md", ".github/assets/**"] }]
+"type: dependencies":
+  - changed-files: [{ any-glob-to-any-file: ["Cargo.lock", "agent/pom.xml"] }]

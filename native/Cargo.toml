@@ -1,0 +1,29 @@
+[package]
+name = "lexcipher-jni"
+description = "Policy engine of the lexcipher Java agent (JNI): verifies policy.bin and decides"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Policy path / audit socket overrides and owner-check relaxation (never in releases).
+test-policy-path = []
+# Also print every audit event to stderr.
+debug-audit-stderr = []
+dev = ["test-policy-path", "debug-audit-stderr"]
+
+[dependencies]
+# Same policy format, registry and rule evaluation as the OpenSSL provider.
+lexcipher-format = { git = "https://github.com/lexcipher-sec/lexcipher-openssl", tag = "v0.2.1" }
+jni = { version = "0.21", default-features = false }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+libc = "0.2"
+
+[lints]
+workspace = true

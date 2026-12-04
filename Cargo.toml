@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["native"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+license = "Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+panic = "unwind"          # unwind, so catch_unwind works at the JNI boundary
+lto = "fat"
+codegen-units = 1
+overflow-checks = true
+debug = "line-tables-only"

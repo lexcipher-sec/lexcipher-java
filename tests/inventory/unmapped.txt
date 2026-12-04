@@ -1,0 +1,108 @@
+# Algorithm families the JDK or Bouncy Castle expose that have NO entry in the lexcipher
+# (OpenSSL) registry. The policy cannot name them, so they resolve through the class
+# default and then default_action: a deny-by-default policy blocks them, an allow-by-default
+# policy lets them run. Nothing here is silently allowed.
+#
+# Format: one case-insensitive glob per line, matched against "<source> <type> <name>" from
+# target/coverage-report.tsv ("*" = any text). Text after "#" is the reason.
+# native/tests/coverage.rs fails when a name maps to nothing and matches no pattern here, and
+# when a pattern no longer matches anything (stale).
+
+# --- national / regional standards OpenSSL's default and FIPS providers do not ship
+*GOST*            # Russian GOST 28147 / R 34.10 / R 34.11 / R 34.12 (an OpenSSL engine, not the registry)
+*DSTU*            # Ukrainian DSTU 4145 / 7564 / 7624
+*1.2.643.*        # GOST OIDs
+*SM2*             # SM2 key agreement / signature via BC-only spellings (SM2 sign / encrypt map)
+*SM4*             # SM4: not in the registry (OpenSSL legacy provider)
+*SM9*             # SM9 identity-based crypto
+*LEA*             # Korean LEA
+*1.3.6.1.5.5.7.6.2   # id-alg-noSignature (a placeholder, not a signature)
+*1.3.6.1.5.5.7.6.36  # composite signature placeholder OID
+
+# --- block / stream ciphers outside the registry
+*TWOFISH*  # Twofish
+*SERPENT*  # Serpent
+*TNEPRES*  # Serpent with reversed byte order
+*SHACAL*   # SHACAL-2
+*SKIPJACK* # Skipjack (80-bit key)
+*THREEFISH* # Threefish
+*CAST6*    # CAST-256
+*NOEKEON*  # Noekeon
+*RC6*      # RC6
+*RC5-64*   # RC5 with 64-bit words
+* TEA*     # TEA
+*XTEA*     # XTEA
+*VMPC*     # VMPC stream cipher and MAC
+*ZUC*      # ZUC stream cipher and MAC
+*HC-128*   # HC-128
+*HC128*    # HC-128
+*HC-256*   # HC-256
+*HC256*    # HC-256
+*GRAIN*    # Grain v1 / Grain-128 / Grain-128AEAD
+*SALSA*    # Salsa20 / XSalsa20
+*XCHACHA*  # XChaCha20 (192-bit nonce variant)
+*CHACHA12* # ChaCha with 12 rounds
+*ISAAC*    # ISAAC stream cipher
+*ASCON*    # Ascon AEAD / hash (NIST SP 800-232, not in OpenSSL yet)
+*GIFT-COFB*  # NIST lightweight finalist
+*XOODYAK*    # NIST lightweight finalist
+*PHOTON-BEETLE* # NIST lightweight finalist
+*ROMULUS*    # NIST lightweight finalist
+*ISAP*       # NIST lightweight finalist
+*ELGAMAL*  # ElGamal encryption
+*RFC3211WRAP* # RFC 3211 password-based key wrap (registry has RFC 3394 / 5649 only)
+jca cipher ARIAWRAP*    # ARIA key wrap: no registry entry
+jca cipher CAMELLIAWRAP*  # Camellia key wrap: no registry entry
+jca cipher SEEDWRAP*    # SEED key wrap: no registry entry
+jca cipher RC2WRAP*     # RC2 key wrap (CMS): no registry entry
+*CAMELLIA-GMAC  # Camellia-GCM: registry has no Camellia GCM
+*SEED-GMAC      # SEED-GCM: registry has no SEED GCM
+*MAC/CFB8       # CBC-MAC over a cipher whose CFB8 mode the registry cannot name (IDEA, RC2, RC5)
+
+# --- digests outside the registry
+*SKEIN*        # Skein
+*TIGER*        # Tiger
+*RIPEMD128*    # RIPEMD-128 (only RIPEMD-160 is registered)
+*RIPEMD256*
+*RIPEMD320*
+*RMD128*
+*RMD256*
+*HARAKA*       # Haraka v2
+*KECCAK-288*   # Keccak with a 288-bit output
+*KECCAK288*
+*PARALLELHASH* # SP 800-185 ParallelHash
+*TUPLEHASH*    # SP 800-185 TupleHash
+*BLAKE3*       # BLAKE3
+*BLAKE2XS*     # BLAKE2Xs (XOF)
+*SHA1-INTERLEAVE* # SRP interleaved SHA-1
+
+# --- post-quantum schemes OpenSSL does not ship (ML-KEM, ML-DSA, SLH-DSA are mapped)
+*FALCON*    # FN-DSA candidate
+*SPHINCS*   # SPHINCS (pre-SLH-DSA)
+*XMSS*      # stateful hash-based signatures (XMSS / XMSS^MT)
+*LMS*       # stateful hash-based signatures (LMS / HSS)
+*HQC*       # HQC KEM
+*BIKE*      # BIKE KEM
+*CMCE*      # Classic McEliece
+*MCELIECE*  # Classic McEliece
+*FRODO*     # FrodoKEM
+*NTRU*      # NTRU / NTRU Prime / NTRU+
+*SABER*     # Saber
+*SMAUG*     # SMAUG-T
+*MAYO*      # MAYO (NIST additional signatures round)
+*SNOVA*     # SNOVA
+*UOV*       # UOV / QR-UOV
+*SDITH*     # SDitH
+*FAEST*     # FAEST
+*AIMER*     # AIMer
+*HAETAE*    # HAETAE
+*MQOM*      # MQOM
+*SQISIGN*   # SQIsign
+*KeyAgreement NH  # NewHope
+*KeyPairGenerator NH
+
+# --- constructions with no single registry name
+*ECNR*         # Nyberg-Rueppel signatures
+*HPKE*         # RFC 9180 HPKE as a BC Cipher (its KEM / KDF / AEAD are not separable here)
+*ETSIKEM*      # ETSI TS 103 744 KEM
+jca Signature COMPOSITE  # generic composite signature (components come with the key)
