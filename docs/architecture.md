@@ -243,6 +243,12 @@ code then produces policy-compliant keys without being changed. This works for t
 for Bouncy Castle. With the keygen rule in `audit` mode nothing is raised; the generated key
 is reported.
 
+**No `initialize` at all.** `KeyPairGenerator.getInstance("RSA").generateKeyPair()` (or
+`genKeyPair()`) uses the provider's default size, and the check on the generated key applies
+to it like to any other key. For the JDK providers Layer 1 sets `jdk.security.defaultKeySize`
+to the minimum, so the default key is already compliant. Bouncy Castle's default (RSA-2048,
+set in the generator's constructor) is raised in upgrade mode and denied with the upgrade off.
+
 ### 4.6 Layer 1: the JVM's own settings
 
 At start-up the agent also derives JVM settings from the policy (`native/src/layer1.rs`),
@@ -278,7 +284,7 @@ the picture is clean.
 | **Inventory** (`tests/inventory/`, `tools/inventory/run.sh`) | Every service name of Temurin 8, 11, 17, 21, 25 and 26 and of Bouncy Castle 1.87 (≈ 1,900 JCA names, 162 BC primitives, 178 BC constraint reports) is listed. CI regenerates it weekly and fails when a JDK or BC release adds a name. |
 | **Coverage test** (`native/tests/coverage.rs`) | Every inventoried name maps to the registry, or matches a family in `tests/inventory/unmapped.txt` with a written reason (algorithms OpenSSL does not have). A pattern that no longer matches anything also fails. |
 | **Composition test** (`native/tests/composition.rs`) | Every part of a name can deny it on its own; names with unknown parts are denied under a deny-by-default policy. |
-| **Integration** (`tests/java/run.sh`, `tests/keycloak/run.sh`) | The agent on Temurin 8 → 26 under four policies (strict, strict without RSA upgrade, audit, invalid signature), 57 cases each including the bypass routes; Keycloak under the audit policy. |
+| **Integration** (`tests/java/run.sh`, `tests/keycloak/run.sh`) | The agent on Temurin 8 → 26 under four policies (strict, strict without RSA upgrade, audit, invalid signature), 61 cases each including the bypass routes; Keycloak under the audit policy. |
 | **Policy authentication** (`native/tests/policy.rs`) | Only files signed by a compiled-in anchor load; tampered, expired, unsigned and wrong-key files do not. |
 | **Fuzzing** (`fuzz/`, weekly + on change) | Any name, any numbers, any policy shape: the engine never panics (it runs inside the JVM). |
 | **Upstream drift** (CI) | The vendored loader and audit modules are byte-identical to the pinned lexcipher-openssl tag. |
@@ -293,8 +299,8 @@ the picture is clean.
 | Does it enforce on Java 8 → 26? | Yes: JCA and Bouncy Castle (including the lightweight API) denied, audited and allowed per policy, on Temurin 8, 11, 17, 21, 25 and 26. |
 | Legacy / bypass paths | `Provider.Service.newInstance`, reflection on SPI classes, lazy provider selection, OIDs and lower-case aliases, `Cipher.init` overloads, `SealedObject`, BC primitives that never report to `checkConstraints`, `setServicesConstraints(null)`: none slips. |
 | Fail closed | A policy signed with an unknown key: application crypto denied, `SecureRandom` and the JVM's internals still working. |
-| RSA upgrade | `initialize(2048)` under an enforced 3072 minimum produces 3072-bit keys on JCA and BC; with the upgrade off it is denied. |
-| Audit mode | The same 57 cases all pass and are reported (dozens of distinct events). |
+| RSA upgrade | `initialize(2048)` under an enforced 3072 minimum produces 3072-bit keys on JCA and BC; with the upgrade off it is denied. The same holds for `generateKeyPair()` / `genKeyPair()` without `initialize` (provider default size). |
+| Audit mode | The same 61 cases all pass and are reported (dozens of distinct events). |
 | A real application (Keycloak 26) | Starts, issues tokens, serves the admin API. Its audit stream shows MD5 and SHA-1 (Liquibase checksums), RSA-2048 realm keys and BLAKE2b (Argon2): why rollouts start in `audit` mode. |
 | Cost (prototype measurement) | 0.4–0.75 s added at start-up (instrumentation); about +0.9 µs per `Cipher` call. |
 

@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Integration tests for `generateKeyPair()` / `genKeyPair()` without `initialize` (JDK and
+  Bouncy Castle default sizes); the agent already checks the generated key, so a weak default
+  never reaches the application under an enforced policy.
+
 ## [0.1.0-alpha.2] - 2026-12-04
 
 The Java agent. Pre-release: interfaces may change; start with a policy in `audit` mode.
