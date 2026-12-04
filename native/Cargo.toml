@@ -27,3 +27,7 @@ libc = "0.2"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# Signing test policies with the TEST-ONLY keys (tests only).
+p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pem"] }

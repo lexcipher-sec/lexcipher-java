@@ -5,10 +5,9 @@ parameters an application may use, first for OpenSSL ([lexcipher-openssl]) and t
 (this repository). Both use one signed policy and one decision engine. Only the place where
 the decision is taken differs.
 
-> **Status.** The decision engine, the name mapping and its coverage tests are in this
-> repository and run in CI. The Java agent (hooks, JNI glue, packaging) is designed and was
-> validated in a prototype (results in [§ 6](#6-what-the-prototype-measured)); its production
-> code is the next milestone. Sections marked *(agent)* describe that design.
+> **Status.** Pre-release. The decision engine, the JNI library, the agent and the packages
+> are in this repository; CI runs the agent on Temurin 8, 11, 17, 21, 25 and 26 and inside
+> Keycloak on every change ([§ 6](#6-what-the-tests-show)).
 
 <p align="center">
   <img src="assets/architecture.svg" alt="lexcipher-java architecture" width="100%">
@@ -145,14 +144,14 @@ cipher.init(ENCRYPT_MODE, key)                   ← keyed here: which key size?
 
 | Piece | Role |
 |---|---|
-| `lexcipher-agent.jar` *(agent)* | A Java agent (`-javaagent:`, Java 8+) built on Byte Buddy. It instruments the JDK and Bouncy Castle classes where algorithms are chosen and keyed, and asks the native library. |
+| `lexcipher-agent.jar` | A Java agent (`-javaagent:`, Java 8+) built on Byte Buddy. It instruments the JDK and Bouncy Castle classes where algorithms are chosen and keyed, and asks the native library. |
 | `liblexcipher_jni.so` | Rust, `native/`. Loads and verifies `policy.bin` with `lexcipher-format`, maps the Java name onto the registry (`native/src/decide.rs`) and returns allow / audit / deny. Sends audit events to `lexcipher-auditd` with the provider's own audit code. |
 | `policy.bin` | The same signed file the OpenSSL provider reads. |
 
 The Java side asks a **pure** question, `check(op, name, numbers, detail)`, and only calls
 `event(...)` when the answer is not a plain allow, so the common path costs one JNI call.
 
-### 4.3 Where the agent intercepts *(agent)*
+### 4.3 Where the agent intercepts
 
 The hooks sit at **choke points**: places every path to an algorithm must pass through,
 whatever provider or API the application uses.
@@ -170,10 +169,14 @@ whatever provider or API the application uses.
 | Bouncy Castle (any package, shaded too) | `CryptoServicesRegistrar.checkConstraints` | BC reports every service with its name, purpose and security strength |
 | Bouncy Castle primitives | constructors / `init` of every class in `crypto.digests`, `crypto.engines`, `crypto.macs` | direct use of the lightweight API (`new SHA1Digest()`) |
 
-Mechanics proven in the prototype: the agent appends itself to the bootstrap class path so
-the hooks can live inside `java.base`. On Java 9+ it opens the needed modules with
-`redefineModule`. It force-loads the JCA classes before installing, to avoid class-circularity
-errors, and retransforms classes that are already loaded.
+Mechanics (`agent/src/main/java/.../Installer.java`): the agent appends itself to the
+bootstrap class path so code inlined into `java.base` and into any class loader's Bouncy
+Castle can reach the same hooks. On Java 9+ every boot-layer module is made to read the
+agent with `redefineModule`. The JCA classes are loaded before installing and already-loaded
+classes are retransformed. Byte Buddy is shaded and relocated, so an application's own Byte
+Buddy is never affected. Aliases and OIDs are canonicalised in the agent the same way the
+inventory is (`Names.java` and `tools/inventory/resolve.py`), so the coverage proof holds
+for what the agent actually asks. If the agent itself cannot install, the JVM does not start.
 
 **JDK-internal calls are exempt.** When the first caller frame outside the JCA machinery is
 in `sun.*`, `jdk.*`, `com.sun.*` or `java.util.jar.*` (TLS handshakes, `SecureRandom`, JAR
@@ -219,7 +222,7 @@ Three rules keep the mapping safe:
    entry decides at that point, and the concrete value is checked when it is known (at
    `init`, at key generation). This avoids false denials without leaving a gap.
 
-### 4.5 Keys *(agent)*
+### 4.5 Keys
 
 | Key | When the facts are known | Check |
 |---|---|---|
@@ -234,20 +237,29 @@ JCA generators run a default RSA-2048 initialisation in their constructor, befor
 application's own `initialize(3072)`.
 
 **RSA upgrade mode.** When an application asks for an RSA key below the policy minimum
-(`initialize(2048)` under a 3072-bit minimum), the agent can raise the request to the minimum
-instead of failing (on by default, `-Dlexcipher.rsa.upgrade=false` to disable). Old code
-then produces policy-compliant keys without being changed. This works for the JCA and for
-Bouncy Castle.
+(`initialize(2048)` under an enforced 3072-bit minimum), the agent raises the request to the
+minimum instead of failing (on by default, `-Dlexcipher.rsa.upgrade=false` to disable). Old
+code then produces policy-compliant keys without being changed. This works for the JCA and
+for Bouncy Castle. With the keygen rule in `audit` mode nothing is raised; the generated key
+is reported.
 
-### 4.6 Layer 1: the JVM's own settings *(agent)*
+### 4.6 Layer 1: the JVM's own settings
 
-At start-up the agent also derives JVM settings from the policy, so the JDK's TLS and
-certificate path validation follow it natively:
+At start-up the agent also derives JVM settings from the policy (`native/src/layer1.rs`),
+so the JDK's TLS and certificate path validation follow it natively. Only `deny` entries and
+`enforce` rules go here: the JDK cannot audit.
 
-- `jdk.tls.disabledAlgorithms` and `jdk.certpath.disabledAlgorithms` (appended to, never
+- `jdk.tls.disabledAlgorithms` and `jdk.certpath.disabledAlgorithms`: denied digests, ciphers
+  and DSA, `RSA keySize < N`, protocol versions below the minimum (appended to, never
   replaced);
-- `jdk.tls.namedGroups`, the TLS signature schemes, `jdk.tls.client.protocols`;
-- `jdk.security.defaultKeySize`.
+- `jdk.tls.namedGroups`, `jdk.tls.{client,server}.SignatureSchemes`,
+  `jdk.tls.{client,server}.protocols`: the policy's lists, intersected with a value the
+  application already set;
+- `jdk.security.defaultKeySize`: the RSA keygen minimum, unless the application set it.
+
+`jdk.crypto.disabledAlgorithms` is deliberately not set: it also restricts the JDK itself.
+For a JVM that cannot run the agent, `lexcipher-java gen` prints the same settings as a
+`java.security` file and `-D` flags (no per-call decisions, no audit).
 
 ### 4.7 Audit
 
@@ -266,24 +278,25 @@ the picture is clean.
 | **Inventory** (`tests/inventory/`, `tools/inventory/run.sh`) | Every service name of Temurin 8, 11, 17, 21, 25 and 26 and of Bouncy Castle 1.87 (≈ 1,900 JCA names, 162 BC primitives, 178 BC constraint reports) is listed. CI regenerates it weekly and fails when a JDK or BC release adds a name. |
 | **Coverage test** (`native/tests/coverage.rs`) | Every inventoried name maps to the registry, or matches a family in `tests/inventory/unmapped.txt` with a written reason (algorithms OpenSSL does not have). A pattern that no longer matches anything also fails. |
 | **Composition test** (`native/tests/composition.rs`) | Every part of a name can deny it on its own; names with unknown parts are denied under a deny-by-default policy. |
+| **Integration** (`tests/java/run.sh`, `tests/keycloak/run.sh`) | The agent on Temurin 8 → 26 under four policies (strict, strict without RSA upgrade, audit, invalid signature), 57 cases each including the bypass routes; Keycloak under the audit policy. |
+| **Policy authentication** (`native/tests/policy.rs`) | Only files signed by a compiled-in anchor load; tampered, expired, unsigned and wrong-key files do not. |
 | **Fuzzing** (`fuzz/`, weekly + on change) | Any name, any numbers, any policy shape: the engine never panics (it runs inside the JVM). |
 | **Upstream drift** (CI) | The vendored loader and audit modules are byte-identical to the pinned lexcipher-openssl tag. |
 | **Supply chain** (CI) | cargo-deny (RustSec advisories, licenses, sources), dependency review, pinned and hash-checked Bouncy Castle jars, CodeQL, OpenSSF Scorecard. |
 
 ---
 
-## 6. What the prototype measured
-
-The agent design was validated end to end before this repository was created:
+## 6. What the tests show
 
 | Question | Result |
 |---|---|
-| Does it enforce on Java 8 → 26? | Yes: JCA and Bouncy Castle (including shaded copies) denied and allowed per policy. |
-| Legacy / bypass paths | A dedicated bypass suite (reflection on SPI classes, lazy provider selection, direct BC primitives, `setServicesConstraints(null)`, provider re-registration) ended with **0 slipping**. |
-| Fail closed | Wrong signing key or missing policy: application crypto denied, the JVM's TLS still working. |
-| RSA upgrade | `initialize(2048)` under a 3072 minimum produced 3072-bit keys on JCA and BC. |
-| Cost | 0.4–0.75 s added at start-up (instrumentation); about +0.9 µs per `Cipher` call. |
-| A real application (Keycloak) | Starts and issues tokens. It also uses MD5 and SHA-1 for non-security checksums (Liquibase), RSA-2048 realm keys and Argon2 (BLAKE2b). That is exactly why rollouts start in `audit` mode. |
+| Does it enforce on Java 8 → 26? | Yes: JCA and Bouncy Castle (including the lightweight API) denied, audited and allowed per policy, on Temurin 8, 11, 17, 21, 25 and 26. |
+| Legacy / bypass paths | `Provider.Service.newInstance`, reflection on SPI classes, lazy provider selection, OIDs and lower-case aliases, `Cipher.init` overloads, `SealedObject`, BC primitives that never report to `checkConstraints`, `setServicesConstraints(null)`: none slips. |
+| Fail closed | A policy signed with an unknown key: application crypto denied, `SecureRandom` and the JVM's internals still working. |
+| RSA upgrade | `initialize(2048)` under an enforced 3072 minimum produces 3072-bit keys on JCA and BC; with the upgrade off it is denied. |
+| Audit mode | The same 57 cases all pass and are reported (dozens of distinct events). |
+| A real application (Keycloak 26) | Starts, issues tokens, serves the admin API. Its audit stream shows MD5 and SHA-1 (Liquibase checksums), RSA-2048 realm keys and BLAKE2b (Argon2): why rollouts start in `audit` mode. |
+| Cost (prototype measurement) | 0.4–0.75 s added at start-up (instrumentation); about +0.9 µs per `Cipher` call. |
 
 ---
 
@@ -295,6 +308,9 @@ The agent design was validated end to end before this repository was created:
 - Code that deliberately removes the agent from inside the process (for example by
   retransforming the hooked classes back) is out of scope. Treat it, like the OpenSSL guard,
   as protection against accidental and casual use of weak crypto, not as a sandbox.
+- Appending to the boot class path disables class-data sharing for application classes; on
+  Java 9+ the JVM prints one line saying so ("Sharing is only supported for boot loader
+  classes ..."). It is harmless.
 - Algorithms OpenSSL does not have (GOST, Skein, Falcon, …) cannot be named in a policy;
   they follow the class default and `default_action`.
 

@@ -1,0 +1,716 @@
+package io.github.lexciphersec.agent;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.math.BigInteger;
+import java.security.InvalidAlgorithmParameterException;
+import java.security.InvalidKeyException;
+import java.security.Key;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.NoSuchAlgorithmException;
+import java.security.Provider;
+import java.security.ProviderException;
+import java.security.PublicKey;
+import java.security.SecureRandom;
+import java.security.Security;
+import java.security.cert.Certificate;
+import java.security.interfaces.ECKey;
+import java.security.interfaces.RSAKey;
+import java.security.interfaces.RSAPrivateCrtKey;
+import java.security.interfaces.RSAPublicKey;
+import java.security.spec.InvalidKeySpecException;
+import java.security.spec.RSAKeyGenParameterSpec;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * What the inlined advice calls. Lives on the boot class path; reached from {@code java.base},
+ * other JDK modules and every class loader's copy of Bouncy Castle (also shaded copies).
+ *
+ * <p>Each hook collects the facts (algorithm name, key size, curve, iterations), asks the
+ * native engine, and then: allow → return; audit → one audit event, return; deny → one audit
+ * event and the exception the hooked method declares. JDK-internal callers (TLS, JAR
+ * verification, {@code SecureRandom}) are exempt: the JDK's own configuration (Layer 1)
+ * governs them.
+ */
+public final class Hooks {
+    private Hooks() {}
+
+    // Operation codes: keep in sync with native/src/decide.rs `Op`.
+    static final int DIGEST = 1, CIPHER = 2, HMAC = 3, PBKDF2 = 4, JCA = 5, RSA = 6, EC = 7,
+        BC = 8, BC_PRIMITIVE = 9, TLS_PROTOCOL = 10;
+
+    /** Set by {@link Installer}: without a policy every decision is deny. */
+    static volatile String policyError = "agent not initialised";
+
+    static boolean log;
+    static boolean rsaUpgrade = true;
+
+    /** JCA service types the policy governs. */
+    static final Set<String> TYPES = new HashSet<String>(Arrays.asList(
+        "MessageDigest", "Cipher", "Signature", "Mac", "KeyPairGenerator", "KeyAgreement",
+        "KeyGenerator", "SecretKeyFactory", "KEM", "KDF"));
+
+    // ------------------------------------------------------------------ core
+
+    private static final ThreadLocal<int[]> DEPTH = new ThreadLocal<int[]>() {
+        @Override
+        protected int[] initialValue() {
+            return new int[1];
+        }
+    };
+
+    /** Our own JCA / reflection calls must not be checked (and cannot recurse). */
+    static boolean inside() {
+        return DEPTH.get()[0] > 0;
+    }
+
+    static void enter() {
+        DEPTH.get()[0]++;
+    }
+
+    static void exit() {
+        DEPTH.get()[0]--;
+    }
+
+    private static final String ALLOW = "";
+    private static final ConcurrentHashMap<String, String> CACHE = new ConcurrentHashMap<String, String>();
+
+    /** {@code null} = allow; {@code "A<msg>"} audit; {@code "D<msg>"} deny. */
+    static String check(int op, String alg, long a, long b, String detail) {
+        String err = policyError;
+        if (err != null) return "Dno valid lexcipher policy: " + err;
+        String key = op + "\u0000" + alg + "\u0000" + a + "\u0000" + b + "\u0000" + detail;
+        String r = CACHE.get(key);
+        if (r == null) {
+            enter();
+            try {
+                r = Native.check(op, alg, a, b, detail);
+            } finally {
+                exit();
+            }
+            if (r == null) r = ALLOW;
+            if (CACHE.size() > 20000) CACHE.clear();
+            CACHE.put(key, r);
+        }
+        return r.isEmpty() ? null : r;
+    }
+
+    /** Frames that belong to the crypto API or its plumbing, not to the caller. */
+    private static boolean plumbing(StackTraceElement e) {
+        String c = e.getClassName();
+        return c.startsWith("io.github.lexciphersec.agent.") || c.startsWith("java.security.")
+            || c.startsWith("javax.crypto.") || c.startsWith("javax.net.ssl.") || c.startsWith("sun.security.jca.")
+            || c.startsWith("java.lang.reflect.") || c.startsWith("java.lang.invoke.")
+            || c.startsWith("jdk.internal.reflect.") || c.startsWith("sun.reflect.")
+            || c.equals("java.lang.Class") || e.getMethodName().equals("<init>");
+    }
+
+    /** Is the first caller outside the crypto API part of the JDK itself? */
+    static boolean jdkInternal() {
+        for (StackTraceElement e : new Throwable().getStackTrace()) {
+            if (plumbing(e)) continue;
+            String c = e.getClassName();
+            return c.startsWith("sun.") || c.startsWith("com.sun.") || c.startsWith("jdk.")
+                || c.startsWith("java.util.jar.");
+        }
+        return false;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> RuntimeException sneaky(Throwable t) throws T {
+        throw (T) t;
+    }
+
+    interface Denial {
+        Throwable make(String message);
+    }
+
+    static final Denial NO_SUCH_ALG = new Denial() {
+        public Throwable make(String m) {
+            return new NoSuchAlgorithmException(m);
+        }
+    };
+    static final Denial INVALID_KEY = new Denial() {
+        public Throwable make(String m) {
+            return new InvalidKeyException(m);
+        }
+    };
+    static final Denial INVALID_PARAM = new Denial() {
+        public Throwable make(String m) {
+            return new InvalidAlgorithmParameterException(m);
+        }
+    };
+    static final Denial INVALID_SPEC = new Denial() {
+        public Throwable make(String m) {
+            return new InvalidKeySpecException(m);
+        }
+    };
+    static final Denial PROVIDER = new Denial() {
+        public Throwable make(String m) {
+            return new ProviderException(m);
+        }
+    };
+    static final Denial SECURITY = new Denial() {
+        public Throwable make(String m) {
+            return new SecurityException(m);
+        }
+    };
+
+    /** Decide one query for a JCA / JDK call site. */
+    static void enforce(int op, String alg, long a, long b, String detail, Denial denial) {
+        if (inside()) return;
+        String r = check(op, alg, a, b, detail);
+        if (r == null || jdkInternal()) return;
+        act(r, op, alg, a, b, detail, denial, false);
+    }
+
+    private static void act(String r, int op, String alg, long a, long b, String detail, Denial denial, boolean quiet) {
+        boolean deny = r.charAt(0) == 'D';
+        String msg = "lexcipher: " + r.substring(1);
+        if (!quiet) {
+            if (policyError == null) {
+                enter();
+                try {
+                    Native.event(op, alg, a, b, detail);
+                } finally {
+                    exit();
+                }
+            }
+            if (log) System.err.println("[lexcipher] " + (deny ? "deny: " : "audit: ") + r.substring(1));
+        }
+        if (deny) throw Hooks.<RuntimeException>sneaky(denial.make(msg));
+    }
+
+    // ------------------------------------------------------------------ JCA
+
+    /** {@code Provider.Service.newInstance}: every JCA {@code getInstance} ends here. */
+    public static void service(Object svc) {
+        if (inside()) return;
+        Provider.Service s = (Provider.Service) svc;
+        String type = s.getType();
+        if (!TYPES.contains(type)) return;
+        enforce(JCA, Names.serviceName(s), 0, 0, type, NO_SUCH_ALG);
+    }
+
+    /**
+     * Static {@code getInstance(name, ...)} of an engine class. {@code Signature}, {@code Mac}
+     * and {@code KeyAgreement} may delay choosing the provider (and instantiating the service)
+     * until {@code init}; the name is decided here, at the call the application made.
+     */
+    public static void getInstance(String engineClass, String alg) {
+        if (inside() || alg == null) return;
+        String type = engineClass.substring(engineClass.lastIndexOf('.') + 1);
+        if (type.equals("Cipher")) {
+            cipherGetInstance(alg);
+            return;
+        }
+        if (!TYPES.contains(type)) return;
+        enforce(JCA, Names.resolve(type, alg), 0, 0, type, NO_SUCH_ALG);
+    }
+
+    /** {@code Cipher.getInstance(transformation, ...)}: the mode and padding. */
+    public static void cipherGetInstance(String transformation) {
+        if (inside() || transformation == null) return;
+        String t = Names.transformation(transformation);
+        enforce(JCA, t, 0, 0, "Cipher", NO_SUCH_ALG);
+    }
+
+    /** {@code SSLContext.getInstance(protocol, ...)}. */
+    public static void sslContext(String protocol) {
+        if (inside() || protocol == null) return;
+        enforce(TLS_PROTOCOL, protocol, 0, 0, "", NO_SUCH_ALG);
+    }
+
+    /** An SPI object constructed directly (reflection, {@code new}) instead of via a service. */
+    public static void spi(Object spi) {
+        if (inside()) return;
+        String[] ta = Names.spiService(spi.getClass());
+        if (ta != null) enforce(JCA, ta[1], 0, 0, ta[0], SECURITY);
+    }
+
+    private static int bits(BigInteger n) {
+        return n == null ? 0 : n.bitLength();
+    }
+
+    private static long rsaExponent(Object key) {
+        BigInteger e = null;
+        if (key instanceof RSAPublicKey) e = ((RSAPublicKey) key).getPublicExponent();
+        else if (key instanceof RSAPrivateCrtKey) e = ((RSAPrivateCrtKey) key).getPublicExponent();
+        return e == null || e.bitLength() > 62 ? -1 : e.longValue();
+    }
+
+    private static String curve(ECKey k) {
+        return k.getParams() == null ? "" : "n:" + k.getParams().getOrder().toString(16);
+    }
+
+    private static Object publicKey(Object key) {
+        return key instanceof Certificate ? ((Certificate) key).getPublicKey() : key;
+    }
+
+    /** "SHA256withRSA" → "SHA256"; "RSASSA-PSS" → null. */
+    private static String sigDigest(String alg) {
+        int i = alg.toUpperCase(Locale.ROOT).indexOf("WITH");
+        return i > 0 ? alg.substring(0, i) : null;
+    }
+
+    /** {@code Cipher.init(opmode, key|certificate, ...)}. */
+    public static void cipherInit(Object cipher, int opmode, Object keyOrCert) {
+        if (inside()) return;
+        String t = ((javax.crypto.Cipher) cipher).getAlgorithm();
+        Object key = publicKey(keyOrCert);
+        if (key instanceof RSAKey) {
+            String u = t.toUpperCase(Locale.ROOT);
+            String pad = u.contains("OAEP") ? "OAEP" : u.endsWith("/NOPADDING") ? "NONE" : "PKCS1";
+            String purpose = opmode == 1 ? "ENCRYPTION" : opmode == 2 ? "DECRYPTION" : opmode == 3 ? "WRAP" : "UNWRAP";
+            enforce(RSA, "RSA", bits(((RSAKey) key).getModulus()), rsaExponent(key), purpose + ";pad=" + pad, INVALID_KEY);
+        } else if (key instanceof ECKey) {
+            enforce(EC, curve((ECKey) key), 0, 0, "AGREEMENT", INVALID_KEY);
+        } else if (key instanceof Key) {
+            byte[] enc = ((Key) key).getEncoded();
+            enforce(CIPHER, Names.transformation(t), enc == null ? 0 : enc.length * 8L, 0, "init", INVALID_KEY);
+        }
+    }
+
+    /** {@code Signature.initSign / initVerify}. */
+    public static void signatureInit(Object sig, boolean sign, Object keyOrCert) {
+        if (inside()) return;
+        String alg = ((java.security.Signature) sig).getAlgorithm();
+        Object key = publicKey(keyOrCert);
+        String purpose = sign ? "SIGNING" : "VERIFYING";
+        if (key instanceof RSAKey) {
+            String d = sigDigest(alg);
+            String detail = purpose + ";pad=" + (alg.toUpperCase(Locale.ROOT).contains("PSS") ? "PSS" : "PKCS1")
+                + (d == null ? "" : ";md=" + d);
+            enforce(RSA, "RSA", bits(((RSAKey) key).getModulus()), rsaExponent(key), detail, INVALID_KEY);
+        } else if (key instanceof ECKey) {
+            enforce(EC, curve((ECKey) key), 0, 0, purpose, INVALID_KEY);
+        }
+    }
+
+    /** {@code Mac.init(key[, params])}: HMAC key length and digest. */
+    public static void macInit(Object mac, Object key) {
+        if (inside() || !(key instanceof Key)) return;
+        String alg = ((javax.crypto.Mac) mac).getAlgorithm();
+        if (!alg.toUpperCase(Locale.ROOT).startsWith("HMAC")) return;
+        byte[] k = ((Key) key).getEncoded();
+        enforce(HMAC, alg, k == null ? -1 : k.length, 0, "", INVALID_KEY);
+    }
+
+    /** {@code KeyAgreement.init(key, ...)}: the curve. */
+    public static void agreementInit(Object key) {
+        if (inside()) return;
+        if (key instanceof ECKey) enforce(EC, curve((ECKey) key), 0, 0, "AGREEMENT", INVALID_KEY);
+    }
+
+    /** {@code SecretKeyFactory.generateSecret(spec)}: PBKDF2 iterations, salt and PRF. */
+    public static void secretKeyFactory(Object skf, Object spec) {
+        if (inside() || !(spec instanceof javax.crypto.spec.PBEKeySpec)) return;
+        String alg = ((javax.crypto.SecretKeyFactory) skf).getAlgorithm();
+        String u = alg.toUpperCase(Locale.ROOT);
+        String prf;
+        if (u.startsWith("PBKDF2WITH")) prf = alg.substring(10);
+        else if (u.startsWith("PBEWITHHMAC") && u.indexOf("AND") > 11) prf = alg.substring(7, u.indexOf("AND", 11));
+        else return;
+        javax.crypto.spec.PBEKeySpec p = (javax.crypto.spec.PBEKeySpec) spec;
+        if (p.getIterationCount() <= 0) return; // given later, with the cipher parameters
+        byte[] salt = p.getSalt();
+        enforce(PBKDF2, prf, p.getIterationCount(), salt == null ? -1 : salt.length, "", INVALID_SPEC);
+    }
+
+    /** {@code KeyPairGeneratorSpi.generateKeyPair} (JDK, BC and any provider): the real key. */
+    public static void keyPair(Object kp) {
+        if (inside() || !(kp instanceof KeyPair)) return;
+        PublicKey pub = ((KeyPair) kp).getPublic();
+        if (pub instanceof RSAPublicKey) {
+            enforce(RSA, "RSA", bits(((RSAPublicKey) pub).getModulus()), rsaExponent(pub), "KEYGEN", PROVIDER);
+        } else if (pub instanceof ECKey) {
+            enforce(EC, curve((ECKey) pub), 0, 0, "KEYGEN", PROVIDER);
+        }
+    }
+
+    // ------------------------------------------------------------------ RSA upgrade
+
+    private static volatile int rsaMin = -1;
+
+    private static int rsaMin() {
+        int m = rsaMin;
+        if (m < 0) {
+            m = 0;
+            if (policyError == null) {
+                enter();
+                try {
+                    m = Native.rsaKeygenMin();
+                } finally {
+                    exit();
+                }
+            }
+            rsaMin = m;
+        }
+        return m;
+    }
+
+    private static int raise(int bits, String who) {
+        if (!rsaUpgrade || bits <= 0) return bits;
+        int min = rsaMin();
+        if (bits >= min) return bits;
+        if (log) System.err.println("[lexcipher] upgrade: " + who + " RSA-" + bits + " requested, generating RSA-" + min);
+        return min;
+    }
+
+    private static boolean isRsaGenerator(Object g) {
+        String alg = null;
+        if (g instanceof KeyPairGenerator) alg = ((KeyPairGenerator) g).getAlgorithm();
+        else {
+            String[] ta = Names.spiService(g.getClass());
+            if (ta != null) alg = ta[1];
+        }
+        if (alg == null) return false;
+        String u = alg.toUpperCase(Locale.ROOT);
+        return u.equals("RSA") || u.equals("RSASSA-PSS") || u.equals("1.2.840.113549.1.1.1")
+            || u.equals("1.2.840.113549.1.1.10");
+    }
+
+    /** {@code KeyPairGeneratorSpi.initialize(int, SecureRandom)}. */
+    public static int upgradeSize(Object g, int bits) {
+        if (inside() || !rsaUpgrade) return bits;
+        enter();
+        boolean rsa;
+        try {
+            rsa = isRsaGenerator(g);
+        } finally {
+            exit();
+        }
+        return rsa ? raise(bits, "JCA") : bits;
+    }
+
+    /** {@code KeyPairGeneratorSpi.initialize(AlgorithmParameterSpec, SecureRandom)}. */
+    public static Object upgradeSpec(Object spec) {
+        if (inside() || !rsaUpgrade || !(spec instanceof RSAKeyGenParameterSpec)) return spec;
+        RSAKeyGenParameterSpec s = (RSAKeyGenParameterSpec) spec;
+        int b = raise(s.getKeysize(), "JCA");
+        return b == s.getKeysize() ? spec : new RSAKeyGenParameterSpec(b, s.getPublicExponent());
+    }
+
+    // ------------------------------------------------------------------ Bouncy Castle
+    // Any copy (shaded or not), reached only through reflection on public methods.
+
+    private static final ConcurrentHashMap<String, Method> METHODS = new ConcurrentHashMap<String, Method>();
+    private static final Method NONE;
+
+    static {
+        try {
+            NONE = Object.class.getMethod("hashCode");
+        } catch (NoSuchMethodException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    /** Calls a public no-argument method; {@code null} if absent or failing. */
+    static Object call(Object o, String name) {
+        if (o == null) return null;
+        String k = o.getClass().getName() + "#" + name;
+        Method m = METHODS.get(k);
+        if (m == null) {
+            m = NONE;
+            try {
+                m = o.getClass().getMethod(name);
+                m.setAccessible(true);
+            } catch (Throwable t) {
+                // absent or not accessible
+            }
+            METHODS.put(k, m);
+        }
+        if (m == NONE) return null;
+        try {
+            return m.invoke(o);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** "org.example.shaded.bouncycastle." for any class of that copy. */
+    private static String bcRoot(Class<?> c) {
+        String n = c.getName();
+        int i = n.indexOf(".crypto.");
+        return i < 0 ? n.substring(0, n.lastIndexOf('.') + 1) : n.substring(0, i + 1);
+    }
+
+    /**
+     * BC builds lookup tables of algorithms in static initialisers (tolerated: refusing there
+     * would break the class for good; the real use is checked when it happens). The provider
+     * registers its algorithms with a constraint check and skips the refused ones (quiet).
+     */
+    private static int bcContext(String root) {
+        for (StackTraceElement e : new Throwable().getStackTrace()) {
+            String c = e.getClassName();
+            if (!c.startsWith(root)) continue;
+            if (e.getMethodName().equals("<clinit>")) return 2;
+            if (c.endsWith(".BouncyCastleProvider") || c.endsWith(".BouncyCastlePQCProvider")) return 1;
+        }
+        return 0;
+    }
+
+    private static void bcAct(Class<?> bcClass, int op, String alg, long a, long b, String detail) {
+        bcAct(bcClass, bcRoot(bcClass), op, alg, a, b, detail);
+    }
+
+    private static void bcAct(Class<?> bcClass, final String root, int op, String alg, long a, long b, String detail) {
+        if (inside()) return;
+        String r = check(op, alg, a, b, detail);
+        if (r == null) return;
+        int ctx = bcContext(root);
+        if (ctx == 2) return;
+        final ClassLoader cl = bcClass.getClassLoader();
+        act(r, op, alg, a, b, detail, new Denial() {
+            public Throwable make(String m) {
+                try {
+                    Class<?> c = Class.forName(root + "crypto.CryptoServiceConstraintsException", false, cl);
+                    return (Throwable) c.getConstructor(String.class).newInstance(m);
+                } catch (Throwable t) {
+                    return new SecurityException(m);
+                }
+            }
+        }, ctx == 1);
+    }
+
+    private static final ConcurrentHashMap<Class<?>, Method[]> PROPS = new ConcurrentHashMap<Class<?>, Method[]>();
+    private static final Method[] NO_PROPS = new Method[0];
+
+    private static Method[] accessors(Class<?> c) {
+        Method[] m = PROPS.get(c);
+        if (m != null) return m;
+        m = NO_PROPS;
+        outer:
+        for (Class<?> t = c; t != null; t = t.getSuperclass()) {
+            for (Class<?> i : t.getInterfaces()) {
+                if (i.getName().endsWith(".crypto.CryptoServiceProperties")) {
+                    try {
+                        m = new Method[] {i.getMethod("getServiceName"), i.getMethod("getPurpose"),
+                            i.getMethod("bitsOfSecurity"), i.getMethod("getParams")};
+                    } catch (NoSuchMethodException e) {
+                        // not the interface we know
+                    }
+                    break outer;
+                }
+            }
+        }
+        PROPS.put(c, m);
+        return m;
+    }
+
+    private static String curveOf(Object dom) {
+        Object name = call(dom, "getName");
+        if (name != null) {
+            String s = name.toString();
+            return s.matches("[0-9]+(\\.[0-9]+)+") ? "oid:" + s : s;
+        }
+        Object n = call(dom, "getN");
+        return n instanceof BigInteger ? "n:" + ((BigInteger) n).toString(16) : null;
+    }
+
+    /** {@code PURPOSE[;key=N][;rsa=N][;curve=..][;param=..][;aead]} from BC parameters. */
+    static String bcDetail(String purpose, Object params) {
+        StringBuilder d = new StringBuilder(purpose);
+        Object p = params;
+        for (int i = 0; p != null && i < 4; i++) {
+            String n = p.getClass().getSimpleName();
+            if (n.startsWith("AEAD")) d.append(";aead");
+            Object key = call(p, "getKey");
+            if (key instanceof byte[]) {
+                d.append(";key=").append(((byte[]) key).length);
+                break;
+            }
+            if (key != null && !(key instanceof byte[])) {
+                p = key; // AEADParameters.getKey() → KeyParameter
+                continue;
+            }
+            Object mod = call(p, "getModulus");
+            if (mod instanceof BigInteger) {
+                d.append(";rsa=").append(((BigInteger) mod).bitLength());
+                break;
+            }
+            Object dom = n.endsWith("DomainParameters") ? p : call(p, "getParameters");
+            if (dom != null && dom.getClass().getSimpleName().endsWith("DomainParameters")) {
+                String c = curveOf(dom);
+                if (c != null) d.append(";curve=").append(c);
+                break;
+            }
+            if (dom != null && dom.getClass().getSimpleName().endsWith("Parameters") && call(dom, "getName") instanceof String) {
+                d.append(";param=").append(call(dom, "getName")); // ML-DSA / ML-KEM / SLH-DSA sets
+                break;
+            }
+            if (call(p, "getName") instanceof String && n.endsWith("Parameters")) {
+                d.append(";param=").append(call(p, "getName"));
+                break;
+            }
+            p = dom;
+        }
+        return d.toString();
+    }
+
+    /** {@code CryptoServicesRegistrar.checkConstraints(props)}, observed, not installed. */
+    public static void bcConstraints(String registrar, Object props) {
+        if (inside() || props == null) return;
+        Method[] m = accessors(props.getClass());
+        if (m.length == 0) return;
+        String service, purpose, detail;
+        int bits;
+        enter();
+        try {
+            service = String.valueOf(m[0].invoke(props));
+            purpose = String.valueOf(m[1].invoke(props));
+            bits = (Integer) m[2].invoke(props);
+            detail = bcDetail(purpose, m[3].invoke(props));
+        } catch (Throwable t) {
+            return;
+        } finally {
+            exit();
+        }
+        String root = registrar.substring(0, registrar.length() - "crypto.CryptoServicesRegistrar".length());
+        bcAct(props.getClass(), root, BC, service, bits, 0, detail);
+    }
+
+    private static int keyBytes(Object params) {
+        Object p = params;
+        for (int i = 0; p != null && i < 4; i++) {
+            Object k = call(p, "getKey");
+            if (k instanceof byte[]) return ((byte[]) k).length;
+            p = k != null ? k : call(p, "getParameters");
+        }
+        return 0;
+    }
+
+    /** A BC digest / cipher / MAC, also those that never call {@code checkConstraints}. */
+    public static void bcPrimitive(Object prim, String kind, Object params) {
+        if (inside() || prim == null) return;
+        String name;
+        long keyBits;
+        boolean aead;
+        enter();
+        try {
+            Object n = call(prim, "getAlgorithmName");
+            if (n == null) return;
+            name = n.toString();
+            keyBits = keyBytes(params) * 8L;
+            aead = params != null && params.getClass().getSimpleName().startsWith("AEAD");
+        } finally {
+            exit();
+        }
+        bcAct(prim.getClass(), BC_PRIMITIVE, name, keyBits, 0, aead ? kind + ";aead" : kind);
+    }
+
+    /** BC {@code HMac.init}: the HMAC rule (digest, key length). */
+    public static void bcHmac(Object mac, Object params) {
+        if (inside()) return;
+        String digest;
+        int len;
+        enter();
+        try {
+            Object d = call(call(mac, "getUnderlyingDigest"), "getAlgorithmName");
+            if (d == null) return;
+            digest = d.toString();
+            len = keyBytes(params);
+        } finally {
+            exit();
+        }
+        bcAct(mac.getClass(), HMAC, digest, len, 0, "");
+    }
+
+    private static final ConcurrentHashMap<Class<?>, Field> HMAC_FIELD = new ConcurrentHashMap<Class<?>, Field>();
+
+    /** BC {@code PBEParametersGenerator.init(password, salt, iterations)} for PBKDF2. */
+    public static void bcPbe(Object gen, Object salt, int iterations) {
+        if (inside() || !gen.getClass().getSimpleName().equals("PKCS5S2ParametersGenerator")) return;
+        String digest = "SHA-1";
+        enter();
+        try {
+            Field f = HMAC_FIELD.get(gen.getClass());
+            if (f == null) {
+                f = gen.getClass().getDeclaredField("hMac");
+                f.setAccessible(true);
+                HMAC_FIELD.put(gen.getClass(), f);
+            }
+            Object d = call(call(f.get(gen), "getUnderlyingDigest"), "getAlgorithmName");
+            if (d != null) digest = d.toString();
+        } catch (Throwable t) {
+            // keep the BC default
+        } finally {
+            exit();
+        }
+        int saltLen = salt instanceof byte[] ? ((byte[]) salt).length : -1;
+        bcAct(gen.getClass(), PBKDF2, digest, iterations, saltLen, "");
+    }
+
+    /** BC {@code RSAKeyPairGenerator / ECKeyPairGenerator.generateKeyPair}: the real key. */
+    public static void bcKeyPair(Object gen, Object pair) {
+        if (inside() || pair == null) return;
+        int op;
+        String alg = "";
+        long a = 0, b = 0;
+        enter();
+        try {
+            Object pub = call(pair, "getPublic");
+            Object mod = call(pub, "getModulus");
+            if (mod instanceof BigInteger) {
+                op = RSA;
+                alg = "RSA";
+                a = ((BigInteger) mod).bitLength();
+                Object e = call(pub, "getExponent");
+                b = e instanceof BigInteger && ((BigInteger) e).bitLength() < 63 ? ((BigInteger) e).longValue() : -1;
+            } else {
+                String c = curveOf(call(pub, "getParameters"));
+                if (c == null) return;
+                op = EC;
+                alg = c;
+            }
+        } finally {
+            exit();
+        }
+        bcAct(gen.getClass(), op, alg, a, b, "KEYGEN");
+    }
+
+    /** BC {@code RSAKeyPairGenerator.init(params)}: raise a too-small strength. */
+    public static Object bcUpgrade(Object params) {
+        if (inside() || !rsaUpgrade || params == null
+            || !params.getClass().getSimpleName().equals("RSAKeyGenerationParameters")) return params;
+        enter();
+        try {
+            Object s = call(params, "getStrength");
+            if (!(s instanceof Integer)) return params;
+            int strength = (Integer) s;
+            int b = raise(strength, "BC");
+            if (b == strength) return params;
+            Object e = call(params, "getPublicExponent"), rnd = call(params, "getRandom"), cert = call(params, "getCertainty");
+            return params.getClass().getConstructor(BigInteger.class, SecureRandom.class, int.class, int.class)
+                .newInstance(e, rnd, b, cert);
+        } catch (Throwable t) {
+            return params;
+        } finally {
+            exit();
+        }
+    }
+
+    // ------------------------------------------------------------------ for the CLI / tests
+
+    static Map<String, String> stats() {
+        Map<String, String> m = new HashMap<String, String>();
+        m.put("cache", String.valueOf(CACHE.size()));
+        return m;
+    }
+
+    static Provider[] providers() {
+        enter();
+        try {
+            return Security.getProviders();
+        } finally {
+            exit();
+        }
+    }
+}

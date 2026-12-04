@@ -1,0 +1,158 @@
+# Release on a version tag (vX.Y.Z): the agent jar, liblexcipher_jni.so for amd64 and arm64
+# (built on EL9: glibc 2.34 baseline), RPM and DEB packages, SHA256SUMS, build provenance,
+# and a GitHub Release whose notes come from CHANGELOG.md.
+#
+# Release builds embed the PRODUCTION policy-signing anchor from the repository variable
+# LEXCIPHER_RELEASE_ANCHORS (public key; the private key never touches CI). Without it the
+# release fails: a release must never trust the TEST-ONLY key.
+name: release
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  # Dry run on PRs that touch packaging: build, package and install, publish nothing.
+  pull_request:
+    paths: [packaging/**, .github/workflows/release.yml, Cargo.toml, Cargo.lock, agent/pom.xml]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_TERM_COLOR: always
+  NFPM_VERSION: "2.49.0"
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: v
+        run: |
+          cargo_v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          pom_v=$(grep -m1 -oP '(?<=<version>)[^<]+(?=</version>)' <(sed -n '/<artifactId>lexcipher-agent/,$p' agent/pom.xml))
+          [ "$cargo_v" = "$pom_v" ] || { echo "::error::Cargo.toml $cargo_v != agent/pom.xml $pom_v"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "${GITHUB_REF_NAME#v}" != "$cargo_v" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $cargo_v"; exit 1
+          fi
+          echo "version=$cargo_v" >> "$GITHUB_OUTPUT"
+
+  jar:
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with: { distribution: temurin, java-version: "21" }
+      - run: mvn -B -q -f agent/pom.xml package -Dproject.build.outputTimestamp="$(git log -1 --format=%cI)"
+      - run: java -jar agent/target/lexcipher-agent.jar version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: jar, path: agent/target/lexcipher-agent.jar, if-no-files-found: error }
+
+  native:
+    name: native + packages (${{ matrix.arch }})
+    needs: [version, jar]
+    runs-on: ${{ matrix.runner }}
+    container: almalinux:9
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04, na: x86_64, nfpm_sum: 2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7 }
+          - { arch: arm64, runner: ubuntu-24.04-arm, na: arm64, nfpm_sum: d4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c }
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - run: dnf -y -q install gcc git binutils gettext tar gzip python3 java-17-openjdk-headless
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Dry run (PR) - TEST anchor, nothing is published
+        if: github.event_name == 'pull_request'
+        run: echo "LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex" >> "$GITHUB_ENV"
+      - name: Production trust anchor
+        if: github.event_name != 'pull_request'
+        env:
+          ANCHORS: ${{ vars.LEXCIPHER_RELEASE_ANCHORS }}
+        run: |
+          [ -n "$ANCHORS" ] || { echo "::error::LEXCIPHER_RELEASE_ANCHORS is not set"; exit 1; }
+          printf '%s\n' "$ANCHORS" > "$RUNNER_TEMP/anchors.hex"
+          echo "LEXCIPHER_TRUST_ANCHORS=$RUNNER_TEMP/anchors.hex" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - run: cargo build --release --locked -p lexcipher-jni
+      - name: Release artifact check (no test hooks, no TEST-ONLY anchor)
+        if: github.event_name != 'pull_request'
+        run: tools/check-release-so.sh target/release/liblexcipher_jni.so
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: jar, path: jar }
+      - name: Package
+        run: |
+          f="nfpm_${NFPM_VERSION}_Linux_${{ matrix.na }}.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$f" "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/$f"
+          echo "${{ matrix.nfpm_sum }}  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" nfpm
+          export SO="$PWD/target/release/liblexcipher_jni.so" JAR="$PWD/jar/lexcipher-agent.jar"
+          mkdir -p dist
+          envsubst '$VERSION $ARCH $SO $JAR' < packaging/nfpm.yaml > "$RUNNER_TEMP/nfpm.yaml"
+          for p in rpm deb; do "$RUNNER_TEMP/nfpm" package -f "$RUNNER_TEMP/nfpm.yaml" -p $p -t dist/; done
+          t="lexcipher-java-${VERSION}-linux-${ARCH}"
+          mkdir -p "$RUNNER_TEMP/$t"
+          cp "$SO" "$JAR" README.md LICENSE "$RUNNER_TEMP/$t/"
+          tar -czf "dist/$t.tar.gz" -C "$RUNNER_TEMP" "$t"
+          ls -la dist
+      - name: Install the RPM on this clean system
+        run: |
+          dnf -y -q install ./dist/*.rpm
+          test -f /usr/lib/lexcipher/liblexcipher_jni.so
+          lexcipher-java version
+          # No policy installed: the library loads and reports it (exit 1), it does not crash.
+          out=$(lexcipher-java status || true); echo "$out"; echo "$out" | grep -q "no valid policy"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: dist-${{ matrix.arch }}, path: dist/, if-no-files-found: error }
+
+  publish:
+    name: GitHub Release
+    if: github.event_name != 'pull_request'
+    needs: [native, jar]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { pattern: dist-*, path: dist, merge-multiple: true }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: jar, path: dist }
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: dist/*
+      - name: Release notes from CHANGELOG.md
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          awk -v v="$v" '$0 ~ "^## \\[" v "\\]" {p=1; next} /^## \[/ {p=0} p' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "::error::no CHANGELOG.md section for $v"; exit 1; }
+          cat >> notes.md <<NOTES
+
+          ## Install
+
+          | System | Package |
+          |---|---|
+          | EL9 / EL10 | \`dnf install ./lexcipher-java-${v}-1.<x86_64\|aarch64>.rpm\` |
+          | Debian 12+ / Ubuntu 22.04+ | \`apt install ./lexcipher-java_${v}_<amd64\|arm64>.deb\` |
+
+          Then start the JVM with \`-javaagent:/usr/share/lexcipher/lexcipher-agent.jar\` (for
+          example in \`JAVA_TOOL_OPTIONS\`) and check with \`lexcipher-java status\`. Roll out with
+          a policy in \`audit\` mode first.
+
+          Verify a download: \`sha256sum -c SHA256SUMS --ignore-missing\` and
+          \`gh attestation verify <file> -R ${GITHUB_REPOSITORY}\`.
+          NOTES
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=""; case "$GITHUB_REF_NAME" in v0.*|*-*) pre="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag $pre
