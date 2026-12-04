@@ -39,6 +39,8 @@ pub enum Op {
     BcPrimitive = 9,
     /// `alg` = SSLContext protocol name.
     TlsProtocol = 10,
+    /// `alg` = TLS / JSSE cipher suite name (e.g. `TLS_AES_256_GCM_SHA384`).
+    TlsCipher = 11,
 }
 
 impl Op {
@@ -54,6 +56,7 @@ impl Op {
             8 => Self::Bc,
             9 => Self::BcPrimitive,
             10 => Self::TlsProtocol,
+            11 => Self::TlsCipher,
             _ => return None,
         })
     }
@@ -69,7 +72,7 @@ impl Op {
             Self::Rsa => "java-rsa",
             Self::Ec => "java-ec",
             Self::Bc | Self::BcPrimitive => "java-bc",
-            Self::TlsProtocol => "java-tls",
+            Self::TlsProtocol | Self::TlsCipher => "java-tls",
         }
     }
 }
@@ -201,7 +204,8 @@ fn lookup(class: AlgClass, name: &str) -> Option<&'static AlgDef> {
 
 /// Something that is in no registry class at all: the policy's global default.
 fn unknown(p: &Payload, shown: &str) -> Decision {
-    from_mode(p.alg_mode(AlgClass::Curve, None), shown)
+    let mode = AlgMode::from_u8(p.header.default_action).unwrap_or(AlgMode::Deny);
+    from_mode(mode, shown)
 }
 
 // ---------------------------------------------------------------- names
@@ -1493,6 +1497,113 @@ fn tls_protocol(p: &Payload, proto: &str) -> Decision {
     from_verdict(verdict, proto, "tls.min_protocol")
 }
 
+/// Evaluate a TLS / JSSE cipher suite (`TLS_AES_256_GCM_SHA384`,
+/// `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256`, `TLS_RSA_WITH_RC4_128_SHA`, ...).
+fn tls_cipher(p: &Payload, suite: &str) -> Decision {
+    let u = norm(suite);
+    if matches!(
+        u.as_str(),
+        "TLS_EMPTY_RENEGOTIATION_INFO_SCSV" | "TLS_FALLBACK_SCSV"
+    ) {
+        return Decision::allow();
+    }
+    let Some(rest) = u.strip_prefix("TLS_").or_else(|| u.strip_prefix("SSL_")) else {
+        return unknown(p, suite);
+    };
+    let (kex, enc_mac) = rest.split_once("_WITH_").unwrap_or(("", rest));
+    let mut ds = Vec::new();
+    if !kex.is_empty() {
+        for tok in kex.split('_') {
+            match tok {
+                "ECDHE" | "ECDH" => {
+                    ds.push(table(
+                        p,
+                        AlgClass::KeyExch,
+                        lookup(AlgClass::KeyExch, "ECDH"),
+                        "ECDH",
+                    ));
+                }
+                "DHE" | "DH" => {
+                    ds.push(table(
+                        p,
+                        AlgClass::KeyExch,
+                        lookup(AlgClass::KeyExch, "DH"),
+                        "DH",
+                    ));
+                }
+                "ECDSA" => {
+                    ds.push(table(
+                        p,
+                        AlgClass::Signature,
+                        lookup(AlgClass::Signature, "ECDSA"),
+                        "ECDSA",
+                    ));
+                }
+                "DSS" => {
+                    ds.push(table(
+                        p,
+                        AlgClass::Signature,
+                        lookup(AlgClass::Signature, "DSA"),
+                        "DSA",
+                    ));
+                }
+                "RSA" => {
+                    let c = if kex == "RSA" {
+                        AlgClass::AsymCipher
+                    } else {
+                        AlgClass::Signature
+                    };
+                    ds.push(table(p, c, lookup(c, "RSA"), "RSA"));
+                }
+                _ => {}
+            }
+        }
+    }
+    let Some((c_part, mac_part)) = enc_mac.rsplit_once('_') else {
+        return table(p, AlgClass::Cipher, None, suite);
+    };
+    let mac_digest = match mac_part {
+        "SHA" => "SHA1",
+        o => o,
+    };
+    ds.push(digest(p, mac_digest));
+
+    let c_norm = c_part.strip_suffix("_8").unwrap_or(c_part);
+    let mut is_aead = false;
+    let c_dec = match c_norm {
+        "CHACHA20_POLY1305" => {
+            is_aead = true;
+            cipher(p, "ChaCha20-Poly1305", 256, false, true)
+        }
+        "3DES_EDE_CBC" => cipher(p, "DESede/CBC", 192, false, false),
+        "DES_CBC" => cipher(p, "DES/CBC", 0, false, false),
+        "DES40_CBC" => cipher(p, "DES/CBC", 40, false, false),
+        "RC4_128" => cipher(p, "RC4", 128, false, false),
+        "RC4_40" => cipher(p, "RC4", 40, false, false),
+        "RC2_CBC_40" => cipher(p, "RC2/CBC", 40, false, false),
+        "IDEA_CBC" => cipher(p, "IDEA/CBC", 0, false, false),
+        "NULL" => cipher(p, "NULL", 0, false, false),
+        _ => {
+            let mut toks = c_norm.split('_');
+            match (toks.next(), toks.next(), toks.next(), toks.next()) {
+                (Some(fam), Some(bits_s), Some(mode), None)
+                    if bits_s.chars().all(|c| c.is_ascii_digit()) =>
+                {
+                    let bits: i64 = bits_s.parse().unwrap_or(0);
+                    is_aead = matches!(mode, "GCM" | "CCM");
+                    cipher(p, &format!("{fam}/{mode}"), bits, false, is_aead)
+                }
+                _ => table(p, AlgClass::Cipher, None, suite),
+            }
+        }
+    };
+    ds.push(c_dec);
+    if !is_aead {
+        ds.push(mac_table(p, "HMAC"));
+    }
+    worst(ds)
+}
+
 /// The decision for one query.
 pub fn decide(p: &Payload, q: &Query) -> Decision {
     match q.op {
@@ -1506,5 +1617,6 @@ pub fn decide(p: &Payload, q: &Query) -> Decision {
         Op::Bc => bc(p, q),
         Op::BcPrimitive => bc_primitive(p, q),
         Op::TlsProtocol => tls_protocol(p, q.alg),
+        Op::TlsCipher => tls_cipher(p, q.alg),
     }
 }
