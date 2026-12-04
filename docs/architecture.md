@@ -1,0 +1,317 @@
+# Architecture: how lexcipher filters algorithms and keys
+
+This document explains how lexcipher decides which cryptographic algorithms, key sizes and
+parameters an application may use, first for OpenSSL ([lexcipher-openssl]) and then for Java
+(this repository). Both use one signed policy and one decision engine. Only the place where
+the decision is taken differs.
+
+> **Status.** Pre-release. The decision engine, the JNI library, the agent and the packages
+> are in this repository; CI runs the agent on Temurin 8, 11, 17, 21, 25 and 26 and inside
+> Keycloak on every change ([§ 6](#6-what-the-tests-show)).
+
+<p align="center">
+  <img src="assets/architecture.svg" alt="lexcipher-java architecture" width="100%">
+</p>
+
+---
+
+## 1. The principle: decide, don't implement
+
+lexcipher is **not a crypto library**. Every algorithm still runs in OpenSSL, the JDK
+providers or Bouncy Castle, exactly as before. lexcipher sits at the points where an
+algorithm is *chosen* or *keyed* and answers one question: **does the policy allow this?**
+
+| Answer | Effect |
+|---|---|
+| `allow` | the call proceeds |
+| `audit` | the call proceeds and an audit event is emitted |
+| `deny` | the call fails the way that API normally fails (an OpenSSL error, a Java `GeneralSecurityException`) |
+
+Three properties follow from this design:
+
+- **No new crypto code to trust.** A bug in lexcipher can block a call, never weaken one.
+- **Applications are unchanged.** No recompilation, no new API.
+- **Fail closed.** Without a valid signed policy, application cryptography is denied.
+
+---
+
+## 2. The shared core: one registry, one policy, one evaluator
+
+Everything below is the `lexcipher-format` crate, used unchanged by the OpenSSL provider, by
+`lexcipherctl` and by this repository's native library (pinned to tag `v0.2.1`).
+
+### 2.1 The algorithm registry
+
+`registry/algorithms.tsv` lists every algorithm OpenSSL 3 knows, grouped by class:
+`digest`, `cipher`, `mac`, `kdf`, `rand`, `keymgmt`, `keyexch`, `signature`, `asym_cipher`,
+`kem`, `skeymgmt`, `curve`, `tls_group` and `tls_sigalg`. Each entry has a **fixed index**
+in its class and all its names (canonical name, aliases, OIDs):
+
+```
+digest   6   SHA1:SHA-1:SSL3-SHA1:1.3.14.3.2.26
+cipher   6   AES-256-CBC:AES256:2.16.840.1.101.3.4.1.42
+kem      6   ML-KEM-768:MLKEM768:2.16.840.1.101.3.4.4.2:id-alg-ml-kem-768
+```
+
+The file is **append-only**: an index never changes meaning, so an old policy keeps working
+with a newer registry.
+
+### 2.2 The policy: `policy.bin`
+
+An administrator writes a YAML policy. `lexcipherctl` compiles it into a fixed binary layout
+and signs it:
+
+| Part | Content |
+|---|---|
+| Header (96 B) | magic `LXCP`, format version, epoch (checked against rollback at install), validity window, backend, `default_action`, profile id |
+| Mode tables | for each operation class, a 2-bit mode (`allow` / `audit` / `deny` / unset) per registry index, plus a class default |
+| Rules | RSA (min/max bits, public exponent, paddings, digests) per operation: keygen, sign, verify, encrypt; EC curves per operation; PBKDF2 (iterations, salt, PRF); HMAC (digest size, key length); TLS (protocols, groups, signature algorithms); audit settings |
+| Trailer | ECDSA P-384 signature over everything above |
+
+The layout is exactly 1408 bytes of payload. There is no padding the compiler can insert:
+every integer is a little-endian `zerocopy` type with alignment 1, every gap is an explicit
+`reserved` field that must be zero, and compile-time assertions pin the size of every struct.
+The bytes that are signed are therefore the bytes that are parsed, on every platform.
+
+**Loading is fail-closed.** A policy is rejected when it is not root-owned, is a symlink, has
+a bad magic or length, has non-zero reserved bytes, is signed by a key that is not one of the
+trust anchors compiled into the binary, or is outside its validity window. Rollback is
+stopped at installation: `lexcipherctl apply` refuses a policy whose epoch is lower than the
+installed one.
+
+### 2.3 Evaluation
+
+Two kinds of decision exist, and every check is one or both:
+
+**Table decision.** Is this *algorithm* allowed? It is resolved in this order:
+
+```
+explicit entry for (class, index)  →  class default  →  policy default_action
+```
+
+An algorithm that is not in the registry at all (a name OpenSSL has never heard of) has no
+index, so it falls through to the defaults. **A deny-by-default policy blocks everything it
+has not reviewed.**
+
+**Rule decision.** Is this *use* allowed? Rules look at facts, not names:
+
+| Rule | Facts checked |
+|---|---|
+| `rsa.keygen` / `sign` / `verify` / `asym_cipher` | modulus bits (min / max), public exponent, padding (PKCS#1, PSS, OAEP, none), digest |
+| `ec.keygen` / `sign` / `verify` / `keyexch` | curve (by registry index) |
+| `pbkdf2` | iterations, salt length, PRF digest |
+| `hmac` | digest size, key length |
+| `tls` | minimum protocol, groups, signature algorithms |
+
+Each rule has its own mode: `off`, `audit` (log the violation, allow) or `enforce` (deny).
+When several checks apply to one call, the strictest result wins: `deny` > `audit` > `allow`.
+
+---
+
+## 3. Filtering in OpenSSL (lexcipher-openssl)
+
+OpenSSL 3 does all its cryptography through *providers*. lexcipher loads as a provider
+**in front of** the real one (`default` or `fips`) and decides at four layers:
+
+| Layer | Where | How |
+|---|---|---|
+| **Algorithm tables** | `query_operation` | lexcipher asks the real provider for its algorithm list and returns a filtered copy. A denied algorithm is never offered, so `EVP_MD_fetch("MD5")` fails. |
+| **Keys and parameters** | `newctx` / `init` / the operation itself | the real provider's functions are wrapped. Key size, curve, padding, iterations and key length are checked at the operation (`sign`, `derive`, `encrypt`, …) because parameters can change after `init`. |
+| **Key generation** | `keymgmt` gen functions | RSA / RSA-PSS / EC generation is checked before a key exists. |
+| **TLS** | provider capabilities + generated configuration | denied groups and signature algorithms are not advertised to libssl; protocol versions and cipher suites are set in the generated OpenSSL / crypto-policies configuration. |
+
+**Bypasses.** A provider only sees what goes through providers. The optional guard
+(`liblexcipher_guard.so`, preloaded) applies the same policy to the deprecated low-level
+APIs (`MD5_Init`, `RSA_sign`, …) and refuses to load the `default` provider directly,
+redirect `OPENSSL_CONF` or use engines.
+
+---
+
+## 4. Filtering in Java (this repository)
+
+### 4.1 Why Java needs its own layer
+
+Java does not use OpenSSL. The JDK has its own providers (SunJCE, SunEC, SunRsaSign, …) and
+many applications add Bouncy Castle, often shaded into their own package. The policy is the
+same; the interception point is different.
+
+```
+Cipher.getInstance("DESede/CBC/PKCS5Padding")   ← chosen here: which algorithm?
+cipher.init(ENCRYPT_MODE, key)                   ← keyed here: which key size?
+```
+
+### 4.2 The pieces
+
+| Piece | Role |
+|---|---|
+| `lexcipher-agent.jar` | A Java agent (`-javaagent:`, Java 8+) built on Byte Buddy. It instruments the JDK and Bouncy Castle classes where algorithms are chosen and keyed, and asks the native library. |
+| `liblexcipher_jni.so` | Rust, `native/`. Loads and verifies `policy.bin` with `lexcipher-format`, maps the Java name onto the registry (`native/src/decide.rs`) and returns allow / audit / deny. Sends audit events to `lexcipher-auditd` with the provider's own audit code. |
+| `policy.bin` | The same signed file the OpenSSL provider reads. |
+
+The Java side asks a **pure** question, `check(op, name, numbers, detail)`, and only calls
+`event(...)` when the answer is not a plain allow, so the common path costs one JNI call.
+
+### 4.3 Where the agent intercepts
+
+The hooks sit at **choke points**: places every path to an algorithm must pass through,
+whatever provider or API the application uses.
+
+| What | Hook | Why there |
+|---|---|---|
+| Any JCA algorithm | `Provider$Service.newInstance` and the static `getInstance(...)` of `MessageDigest`, `Cipher`, `Signature`, `Mac`, `KeyAgreement`, `KeyPairGenerator`, `KeyGenerator`, `SecretKeyFactory`, `KEM`, `KDF` | every provider's implementation is created through these, including lazily selected `Signature` / `Cipher` |
+| Direct SPI construction | constructors of `MessageDigestSpi`, `CipherSpi`, `SignatureSpi`, `MacSpi`, … subclasses (class → algorithm map built from `Provider.getServices()`) | catches code that instantiates an SPI class by reflection |
+| Cipher keys | `Cipher.init` | key size and the mode actually used (`getInstance("AES")` means ECB) |
+| Signature keys | `Signature.initSign` / `initVerify` | RSA modulus size, EC curve |
+| MAC keys | `Mac.init` | HMAC key length |
+| Key agreement | `KeyAgreement.init` | EC curve, DH size |
+| PBKDF2 | `SecretKeyFactory.generateSecret(PBEKeySpec)` | iterations, salt length, PRF |
+| Key pairs | `KeyPairGenerator.initialize` / `generateKeyPair` | size and curve of the key actually generated |
+| Bouncy Castle (any package, shaded too) | `CryptoServicesRegistrar.checkConstraints` | BC reports every service with its name, purpose and security strength |
+| Bouncy Castle primitives | constructors / `init` of every class in `crypto.digests`, `crypto.engines`, `crypto.macs` | direct use of the lightweight API (`new SHA1Digest()`) |
+
+Mechanics (`agent/src/main/java/.../Installer.java`): the agent appends itself to the
+bootstrap class path so code inlined into `java.base` and into any class loader's Bouncy
+Castle can reach the same hooks. On Java 9+ every boot-layer module is made to read the
+agent with `redefineModule`. The JCA classes are loaded before installing and already-loaded
+classes are retransformed. Byte Buddy is shaded and relocated, so an application's own Byte
+Buddy is never affected. Aliases and OIDs are canonicalised in the agent the same way the
+inventory is (`Names.java` and `tools/inventory/resolve.py`), so the coverage proof holds
+for what the agent actually asks. If the agent itself cannot install, the JVM does not start.
+
+**JDK-internal calls are exempt.** When the first caller frame outside the JCA machinery is
+in `sun.*`, `jdk.*`, `com.sun.*` or `java.util.jar.*` (TLS handshakes, `SecureRandom`, JAR
+verification), the call is not checked. The JVM's own TLS is governed by Layer 1 (§ 4.6)
+instead, and the JVM keeps working even with a deny-all policy.
+
+### 4.4 Mapping Java names onto the registry
+
+Java and Bouncy Castle name algorithms their own way. The engine maps a name **by its
+parts**, and every part takes part in the decision:
+
+| Java / BC name | Parts the policy decides on |
+|---|---|
+| `SHA-256` | digest `SHA2-256` |
+| `DESede/CBC/PKCS5Padding` + 168-bit key | cipher `DES-EDE3-CBC` |
+| `AES/GCM/NoPadding` + 256-bit key | cipher `AES-256-GCM` |
+| `AESWrap_256`, `AESRFC5649WRAP` | cipher `AES-256-WRAP`, `AES-*-WRAP-PAD` |
+| `SHA256withRSA` | digest `SHA2-256` + signature `RSA-SHA2-256` |
+| `MD5withRSA` | digest `MD5` + signature `RSA` (the registry has no combined name; OpenSSL itself signs with `RSA` over an `MD5` digest) |
+| `SHA256withECDSAinP1363Format` | digest `SHA2-256` + signature `ECDSA-SHA2-256` |
+| `PBEWithHmacSHA256AndAES_256` | digest `SHA2-256` + cipher `AES-256-CBC` + KDF `PBKDF2` |
+| `PBEWithSHAAnd3-KeyTripleDES-CBC` (BC) | digest `SHA1` + cipher `DES-EDE3-CBC` + KDF `PKCS12KDF` |
+| `HmacSHA512` | MAC `HMAC` + digest `SHA2-512` (+ key length rule at `init`) |
+| `AES-GMAC`, `AESCMAC`, `POLY1305-AES` | MAC `GMAC` / `CMAC` / `POLY1305` + the underlying cipher |
+| `ECDHwithSHA256KDF` (BC) | key exchange `ECDH` + digest `SHA2-256` + KDF `X963KDF` |
+| `ECIESwithSHA256andAES-CBC` | `ECDH` + `SHA2-256` + `X963KDF` + `AES-*-CBC` |
+| `MLDSA65-ECDSA-P256-SHA512` | `ML-DSA-65` + `ECDSA` + curve `P-256` + `SHA2-512` |
+| `X-WING` | `ML-KEM-768` + `X25519` + `SHA3-256` |
+| `ML-DSA` (parameter set chosen by the key) | the most permissive of `ML-DSA-44/65/87` here; the key's own set is checked when the key is generated or used |
+| `1.2.840.113549.1.1.11` / `OID.…` | resolved through the registry's OIDs, or to the provider's named service with the same implementation class |
+
+Three rules keep the mapping safe:
+
+1. **Every part can deny.** A name is allowed only if *all* its parts are allowed.
+   `native/tests/composition.rs` checks this for every row above: with every registry entry
+   allowed except one part, the name must come out denied.
+2. **Unknown parts never pass silently.** A part the registry cannot name (Twofish, GOST,
+   Skein, …) resolves through the class default and `default_action`, like the OpenSSL
+   provider does with an algorithm it has never seen. `DSTU7624-512GMAC` is *not* decided by
+   `GMAC` alone.
+3. **Unknown parameter, most permissive candidate.** When a name leaves a parameter open
+   (`AES` without a key size, `ML-KEM` without a set), the most permissive matching registry
+   entry decides at that point, and the concrete value is checked when it is known (at
+   `init`, at key generation). This avoids false denials without leaving a gap.
+
+### 4.5 Keys
+
+| Key | When the facts are known | Check |
+|---|---|---|
+| RSA | `KeyPairGenerator.generateKeyPair`, `Signature.init*`, `Cipher.init` | `rsa.keygen` / `sign` / `verify` / `asym_cipher`: bits, exponent, padding, digest |
+| EC | the key's curve, identified by OID, by group order (`n:<hex>`) or by name | `ec.*`: curve allowed for this operation |
+| Symmetric | `Cipher.init` key length | the cipher entry for that size (`AES-128-*` vs `AES-256-*`, `DES-EDE` vs `DES-EDE3`) |
+| HMAC | `Mac.init` key length | `hmac`: digest size, key length |
+| PBKDF2 | `generateSecret(PBEKeySpec)` | `pbkdf2`: iterations, salt length, PRF |
+
+Sizes are checked on the **generated key pair**, not only on `initialize`: Bouncy Castle's
+JCA generators run a default RSA-2048 initialisation in their constructor, before the
+application's own `initialize(3072)`.
+
+**RSA upgrade mode.** When an application asks for an RSA key below the policy minimum
+(`initialize(2048)` under an enforced 3072-bit minimum), the agent raises the request to the
+minimum instead of failing (on by default, `-Dlexcipher.rsa.upgrade=false` to disable). Old
+code then produces policy-compliant keys without being changed. This works for the JCA and
+for Bouncy Castle. With the keygen rule in `audit` mode nothing is raised; the generated key
+is reported.
+
+### 4.6 Layer 1: the JVM's own settings
+
+At start-up the agent also derives JVM settings from the policy (`native/src/layer1.rs`),
+so the JDK's TLS and certificate path validation follow it natively. Only `deny` entries and
+`enforce` rules go here: the JDK cannot audit.
+
+- `jdk.tls.disabledAlgorithms` and `jdk.certpath.disabledAlgorithms`: denied digests, ciphers
+  and DSA, `RSA keySize < N`, protocol versions below the minimum (appended to, never
+  replaced);
+- `jdk.tls.namedGroups`, `jdk.tls.{client,server}.SignatureSchemes`,
+  `jdk.tls.{client,server}.protocols`: the policy's lists, intersected with a value the
+  application already set;
+- `jdk.security.defaultKeySize`: the RSA keygen minimum, unless the application set it.
+
+`jdk.crypto.disabledAlgorithms` is deliberately not set: it also restricts the JDK itself.
+For a JVM that cannot run the agent, `lexcipher-java gen` prints the same settings as a
+`java.security` file and `-D` flags (no per-call decisions, no audit).
+
+### 4.7 Audit
+
+`audit` decisions, and `deny` decisions on real use, are sent as datagrams to
+`/run/lexcipher/audit.sock` (`lexcipher-auditd`) by the native library, with the same
+deduplication and rate limiting as the OpenSSL provider. A rollout therefore starts with
+rules in `audit` mode, shows what each application really uses, and moves to `enforce` when
+the picture is clean.
+
+---
+
+## 5. How we know nothing slips through
+
+| Guard | What it proves |
+|---|---|
+| **Inventory** (`tests/inventory/`, `tools/inventory/run.sh`) | Every service name of Temurin 8, 11, 17, 21, 25 and 26 and of Bouncy Castle 1.87 (≈ 1,900 JCA names, 162 BC primitives, 178 BC constraint reports) is listed. CI regenerates it weekly and fails when a JDK or BC release adds a name. |
+| **Coverage test** (`native/tests/coverage.rs`) | Every inventoried name maps to the registry, or matches a family in `tests/inventory/unmapped.txt` with a written reason (algorithms OpenSSL does not have). A pattern that no longer matches anything also fails. |
+| **Composition test** (`native/tests/composition.rs`) | Every part of a name can deny it on its own; names with unknown parts are denied under a deny-by-default policy. |
+| **Integration** (`tests/java/run.sh`, `tests/keycloak/run.sh`) | The agent on Temurin 8 → 26 under four policies (strict, strict without RSA upgrade, audit, invalid signature), 57 cases each including the bypass routes; Keycloak under the audit policy. |
+| **Policy authentication** (`native/tests/policy.rs`) | Only files signed by a compiled-in anchor load; tampered, expired, unsigned and wrong-key files do not. |
+| **Fuzzing** (`fuzz/`, weekly + on change) | Any name, any numbers, any policy shape: the engine never panics (it runs inside the JVM). |
+| **Upstream drift** (CI) | The vendored loader and audit modules are byte-identical to the pinned lexcipher-openssl tag. |
+| **Supply chain** (CI) | cargo-deny (RustSec advisories, licenses, sources), dependency review, pinned and hash-checked Bouncy Castle jars, CodeQL, OpenSSF Scorecard. |
+
+---
+
+## 6. What the tests show
+
+| Question | Result |
+|---|---|
+| Does it enforce on Java 8 → 26? | Yes: JCA and Bouncy Castle (including the lightweight API) denied, audited and allowed per policy, on Temurin 8, 11, 17, 21, 25 and 26. |
+| Legacy / bypass paths | `Provider.Service.newInstance`, reflection on SPI classes, lazy provider selection, OIDs and lower-case aliases, `Cipher.init` overloads, `SealedObject`, BC primitives that never report to `checkConstraints`, `setServicesConstraints(null)`: none slips. |
+| Fail closed | A policy signed with an unknown key: application crypto denied, `SecureRandom` and the JVM's internals still working. |
+| RSA upgrade | `initialize(2048)` under an enforced 3072 minimum produces 3072-bit keys on JCA and BC; with the upgrade off it is denied. |
+| Audit mode | The same 57 cases all pass and are reported (dozens of distinct events). |
+| A real application (Keycloak 26) | Starts, issues tokens, serves the admin API. Its audit stream shows MD5 and SHA-1 (Liquibase checksums), RSA-2048 realm keys and BLAKE2b (Argon2): why rollouts start in `audit` mode. |
+| Cost (prototype measurement) | 0.4–0.75 s added at start-up (instrumentation); about +0.9 µs per `Cipher` call. |
+
+---
+
+## 7. Limits
+
+- The agent sees cryptography that runs **in the JVM through Java code**. Native code
+  loaded by the application (its own OpenSSL via JNI) is the OpenSSL provider's and guard's
+  job, not this agent's.
+- Code that deliberately removes the agent from inside the process (for example by
+  retransforming the hooked classes back) is out of scope. Treat it, like the OpenSSL guard,
+  as protection against accidental and casual use of weak crypto, not as a sandbox.
+- Appending to the boot class path disables class-data sharing for application classes; on
+  Java 9+ the JVM prints one line saying so ("Sharing is only supported for boot loader
+  classes ..."). It is harmless.
+- Algorithms OpenSSL does not have (GOST, Skein, Falcon, …) cannot be named in a policy;
+  they follow the class default and `default_action`.
+
+[lexcipher-openssl]: https://github.com/lexcipher-sec/lexcipher-openssl

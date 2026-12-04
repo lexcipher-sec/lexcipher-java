@@ -16,8 +16,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="license"></a>
 </p>
 
-> **Status: in development.** The decision engine and its coverage tests are here; the Java
-> agent, packaging and releases are next. Nothing is released yet.
+> **Status: pre-release (0.1.0-alpha).** The agent, its native engine and RPM / DEB packages
+> work and are tested on Java 8 → 26 and in Keycloak. Interfaces may still change; roll out
+> with a policy in `audit` mode first.
 
 ## What it is
 
@@ -38,6 +39,45 @@ whether the signed policy (`policy.bin`) allows it:
 - **Audit first.** Every rule can run in `audit` mode, so a rollout can see what an application
   really uses before anything is blocked.
 
+How algorithms and keys are filtered, in OpenSSL and in Java, is explained in
+[docs/architecture.md](docs/architecture.md).
+
+## Using it
+
+1. Install [lexcipher-openssl](https://github.com/lexcipher-sec/lexcipher-openssl) to write
+   and sign the policy (`lexcipherctl build` / `apply` → `/etc/lexcipher/policy.bin`).
+2. Install the `lexcipher-java` RPM or DEB from the
+   [releases](https://github.com/lexcipher-sec/lexcipher-java/releases): the agent jar
+   (`/usr/share/lexcipher/lexcipher-agent.jar`), `liblexcipher_jni.so` and `lexcipher-java`.
+3. Start the JVM with the agent, for one application or for all of them:
+
+   ```sh
+   java -javaagent:/usr/share/lexcipher/lexcipher-agent.jar -jar app.jar
+   export JAVA_TOOL_OPTIONS="-javaagent:/usr/share/lexcipher/lexcipher-agent.jar"
+   ```
+
+4. Check what the policy says:
+
+   ```sh
+   lexcipher-java status                                  # policy, Layer 1 settings
+   lexcipher-java check Cipher DESede/CBC/PKCS5Padding    # deny: DESede/CBC/PKCS5Padding denied by policy (table)
+   lexcipher-java check rsa 2048 SIGNING
+   lexcipher-java gen > lexcipher.security                # for JVMs that cannot run the agent
+   ```
+
+A denied call fails with the exception the API declares (`NoSuchAlgorithmException`,
+`InvalidKeyException`, ...) and the message `lexcipher: <what> denied by policy (<rule>)`.
+Audit events go to `lexcipher-auditd` (`/run/lexcipher/audit.sock`).
+
+| Option | Default | |
+|---|---|---|
+| `-Dlexcipher.rsa.upgrade=false` | on | raise too-small RSA key requests to the enforced minimum instead of failing |
+| `-Dlexcipher.policy=/etc/lexcipher/<file>` | `/etc/lexcipher/policy.bin` | another policy below `/etc/lexcipher/` |
+| `-Dlexcipher.log=true` | off | print every audit / deny decision to stderr |
+
+Options can also be given as agent arguments:
+`-javaagent:lexcipher-agent.jar=log=true,rsa.upgrade=false`.
+
 ## Algorithm coverage
 
 Java and Bouncy Castle name algorithms their own way (`SHA256withRSA`, `PBEWithSHAAnd3-KeyTripleDES-CBC`,
@@ -55,15 +95,24 @@ maps each name onto the registry by its parts, and two tests keep that honest:
 
 CI regenerates the inventory from the JDKs and Bouncy Castle every week
 ([`tools/inventory/run.sh`](tools/inventory/run.sh)) and fails when a new algorithm appears
-that nobody has reviewed.
+that nobody has reviewed. The agent itself runs in CI on Temurin 8, 11, 17, 21, 25 and 26
+under four policies, including a bypass suite ([`tests/java/`](tests/java)), and inside
+Keycloak ([`tests/keycloak/`](tests/keycloak)).
 
 ## Building and testing
 
 ```sh
 export LEXCIPHER_TRUST_ANCHORS=$PWD/tests/keys/TEST-ONLY-anchors.hex   # dev builds only
 cargo test --workspace
-tools/inventory/run.sh        # needs podman (or ENGINE=docker); regenerates tests/inventory
+cargo build --features dev -p lexcipher-jni          # test policy path, audit on stderr
+mvn -f agent/pom.xml package                         # agent/target/lexcipher-agent.jar
+tests/java/run.sh             # needs podman or docker, and lexcipherctl on PATH
+tests/keycloak/run.sh
+tools/inventory/run.sh        # regenerates tests/inventory
 ```
+
+Release builds trust only the production anchor and have no test hooks
+(`tools/check-release-so.sh`).
 
 ## Security
 

@@ -1,0 +1,189 @@
+import java.lang.reflect.Constructor;
+import java.math.BigInteger;
+import java.security.*;
+import java.security.interfaces.RSAPublicKey;
+import java.security.spec.*;
+import java.util.UUID;
+import javax.crypto.*;
+import javax.crypto.spec.*;
+import org.bouncycastle.crypto.AsymmetricCipherKeyPair;
+import org.bouncycastle.crypto.CryptoServicesRegistrar;
+import org.bouncycastle.crypto.Digest;
+import org.bouncycastle.crypto.digests.*;
+import org.bouncycastle.crypto.engines.*;
+import org.bouncycastle.crypto.generators.*;
+import org.bouncycastle.crypto.macs.*;
+import org.bouncycastle.crypto.params.*;
+
+/**
+ * Integration suite: run under the agent with one of the test policies.
+ *
+ *   java -javaagent:lexcipher-agent.jar -cp suite:bcprov.jar Suite (strict|strict-noupgrade|audit|closed)
+ *
+ * Every case states what the policy must do. Exit status 1 if any case differs.
+ */
+public class Suite {
+    interface X { Object run() throws Exception; }
+    enum E { ALLOW, DENY }
+    static int bad, total;
+    static String mode;
+
+    static void t(String name, E expect, X f) {
+        total++;
+        String got;
+        boolean allowed;
+        try {
+            Object o = f.run();
+            allowed = true;
+            got = "allowed" + (o instanceof String ? " (" + o + ")" : "");
+        } catch (Throwable e) {
+            Throwable c = e;
+            while (c.getCause() != null) c = c.getCause();
+            allowed = false;
+            got = "refused  " + c.getClass().getSimpleName() + ": " + c.getMessage();
+        }
+        boolean ok = allowed == (expect == E.ALLOW);
+        if (!ok) bad++;
+        System.out.printf("%s %-62s %s%n", ok ? "  ok " : "  XX ", name, got.length() > 120 ? got.substring(0, 120) : got);
+    }
+
+    /** Strict: denied; audit policy: allowed (and reported); no policy: denied. */
+    static E strict(E e) {
+        return mode.equals("audit") ? E.ALLOW : e;
+    }
+
+    static KeyPair rsaGen(String prov, int bits) throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA", prov);
+        g.initialize(bits);
+        return g.generateKeyPair();
+    }
+
+    static KeyPair rsa1024() throws Exception {
+        KeyFactory kf = KeyFactory.getInstance("RSA");
+        SecureRandom r = new SecureRandom();
+        BigInteger p = BigInteger.probablePrime(512, r), q = BigInteger.probablePrime(512, r);
+        BigInteger n = p.multiply(q), e = BigInteger.valueOf(65537);
+        BigInteger d = e.modInverse(p.subtract(BigInteger.ONE).multiply(q.subtract(BigInteger.ONE)));
+        return new KeyPair(kf.generatePublic(new RSAPublicKeySpec(n, e)), kf.generatePrivate(new RSAPrivateKeySpec(n, d)));
+    }
+
+    static Object spi(String type, String alg) throws Exception {
+        for (Provider p : Security.getProviders()) {
+            Provider.Service s = p.getService(type, alg);
+            if (s != null) return s.newInstance(null);
+        }
+        throw new NoSuchAlgorithmException(alg);
+    }
+
+    static void dig(Digest d) {
+        d.update((byte) 1);
+        d.doFinal(new byte[d.getDigestSize()], 0);
+    }
+
+    static String bits(KeyPair kp) {
+        return "RSA-" + ((RSAPublicKey) kp.getPublic()).getModulus().bitLength();
+    }
+
+    public static void main(String[] a) throws Exception {
+        mode = a[0];
+        boolean closed = mode.equals("closed");
+        boolean upgrade = mode.equals("strict"); // only an enforced keygen rule raises sizes
+        E D = E.DENY, A = E.ALLOW;
+        // `closed`: no valid policy, every application call is refused.
+        E OK = closed ? D : A;
+        System.out.println("java " + System.getProperty("java.version") + ", policy mode " + mode);
+        Security.addProvider(new org.bouncycastle.jce.provider.BouncyCastleProvider());
+
+        System.out.println("-- JDK providers");
+        t("MessageDigest SHA-256", OK, () -> MessageDigest.getInstance("SHA-256").digest(new byte[1]));
+        t("MessageDigest MD5", strict(D), () -> MessageDigest.getInstance("MD5"));
+        t("MessageDigest SHA-1 (audit)", OK, () -> MessageDigest.getInstance("SHA-1"));
+        t("MessageDigest md5 (lower case)", strict(D), () -> MessageDigest.getInstance("md5"));
+        t("MessageDigest OID 1.2.840.113549.2.5 (MD5)", strict(D), () -> MessageDigest.getInstance("1.2.840.113549.2.5"));
+        t("MessageDigest MD2", strict(D), () -> MessageDigest.getInstance("MD2"));
+        t("UUID.nameUUIDFromBytes (MD5 in java.util)", strict(D), () -> UUID.nameUUIDFromBytes(new byte[1]));
+        t("SecureRandom, SHA1PRNG (JDK internal)", A, () -> { new SecureRandom().nextInt(); SecureRandom.getInstance("SHA1PRNG").nextInt(); return null; });
+        t("Cipher AES/GCM 128", OK, () -> { Cipher c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(new byte[16], "AES"), new GCMParameterSpec(128, new byte[12])); return c.doFinal(new byte[1]); });
+        t("Cipher AES/ECB (ECB not allowed)", strict(D), () -> { Cipher.getInstance("AES/ECB/PKCS5Padding").init(Cipher.ENCRYPT_MODE, new SecretKeySpec(new byte[16], "AES")); return null; });
+        t("Cipher AES (no mode = ECB) init", strict(D), () -> { Cipher.getInstance("AES").init(Cipher.ENCRYPT_MODE, new SecretKeySpec(new byte[16], "AES")); return null; });
+        t("Cipher DESede/CBC", strict(D), () -> { Cipher.getInstance("DESede/CBC/PKCS5Padding").init(Cipher.ENCRYPT_MODE, new SecretKeySpec(new byte[24], "DESede")); return null; });
+        t("Cipher ARCFOUR", strict(D), () -> Cipher.getInstance("ARCFOUR"));
+        t("KeyPairGenerator RSA 3072", OK, () -> bits(rsaGen("SunRsaSign", 3072)));
+        t("KeyPairGenerator RSA 2048 " + (upgrade ? "(raised to 3072)" : "(upgrade off)"), upgrade || mode.equals("audit") ? A : D, () -> {
+            String b = bits(rsaGen("SunRsaSign", 2048));
+            if (upgrade && !b.equals("RSA-3072")) throw new IllegalStateException("not raised: " + b);
+            return b;
+        });
+        t("KeyPairGenerator EC P-256", OK, () -> { KeyPairGenerator g = KeyPairGenerator.getInstance("EC"); g.initialize(new ECGenParameterSpec("secp256r1")); return g.generateKeyPair(); });
+        t("Signature SHA256withRSA initSign, imported RSA-1024", strict(D), () -> { Signature s = Signature.getInstance("SHA256withRSA"); s.initSign(rsa1024().getPrivate()); s.update((byte) 1); return s.sign(); });
+        t("Signature SHA256withRSA initVerify, RSA-1024 (audit)", OK, () -> { Signature s = Signature.getInstance("SHA256withRSA"); s.initVerify(rsa1024().getPublic()); return null; });
+        t("Signature MD5withRSA", strict(D), () -> Signature.getInstance("MD5withRSA"));
+        t("Mac HmacSHA256, 32-byte key", OK, () -> { Mac m = Mac.getInstance("HmacSHA256"); m.init(new SecretKeySpec(new byte[32], "HmacSHA256")); return m.doFinal(); });
+        t("Mac HmacSHA256, 4-byte key (hmac rule audit)", OK, () -> { Mac m = Mac.getInstance("HmacSHA256"); m.init(new SecretKeySpec(new byte[4], "HmacSHA256")); return m.doFinal(); });
+        t("Mac HmacMD5", strict(D), () -> { Mac m = Mac.getInstance("HmacMD5"); m.init(new SecretKeySpec(new byte[32], "HmacMD5")); return m.doFinal(); });
+        t("KeyAgreement DH", strict(D), () -> KeyAgreement.getInstance("DH"));
+        t("SecretKeyFactory PBKDF2WithHmacSHA256, 600000 iterations", OK, () -> SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(new PBEKeySpec("p".toCharArray(), new byte[16], 600000, 256)));
+        t("SecretKeyFactory PBKDF2WithHmacSHA256, 1 iteration", strict(D), () -> SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(new PBEKeySpec("p".toCharArray(), new byte[16], 1, 256)));
+        t("SecretKeyFactory PBEWithMD5AndDES", strict(D), () -> SecretKeyFactory.getInstance("PBEWithMD5AndDES").generateSecret(new PBEKeySpec("p".toCharArray(), new byte[8], 1000)));
+        t("KeyGenerator DES", strict(D), () -> KeyGenerator.getInstance("DES").generateKey());
+        t("Cipher RSA/ECB/PKCS1Padding, RSA-1024 public key", strict(D), () -> { Cipher c = Cipher.getInstance("RSA/ECB/PKCS1Padding"); c.init(Cipher.ENCRYPT_MODE, rsa1024().getPublic()); return c.doFinal(new byte[1]); });
+        t("SealedObject with DES", strict(D), () -> { Cipher c = Cipher.getInstance("DES/CBC/PKCS5Padding"); c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(new byte[8], "DES")); return new SealedObject("x", c); });
+        t("SSLContext TLSv1.3", OK, () -> javax.net.ssl.SSLContext.getInstance("TLSv1.3"));
+        t("SSLContext TLSv1 (below the minimum)", strict(D), () -> javax.net.ssl.SSLContext.getInstance("TLSv1"));
+        t("SSLContext.getDefault + socket factory", OK, () -> javax.net.ssl.SSLContext.getDefault().getSocketFactory());
+
+        System.out.println("-- bypass routes");
+        t("Provider.Service.newInstance(MessageDigest MD5)", strict(D), () -> spi("MessageDigest", "MD5"));
+        t("Provider.Service.newInstance(Cipher DES)", strict(D), () -> spi("Cipher", "DES"));
+        t("reflection: new com.sun.crypto.provider.DESCipher()", strict(D), () -> { Constructor<?> c = Class.forName("com.sun.crypto.provider.DESCipher").getDeclaredConstructor(); c.setAccessible(true); return c.newInstance(); });
+        t("Cipher AES/ECB, AlgorithmParameters overload", strict(D), () -> { Cipher c = Cipher.getInstance("AES/ECB/PKCS5Padding"); c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(new byte[16], "AES"), (AlgorithmParameters) null); return null; });
+
+        System.out.println("-- Bouncy Castle lightweight API");
+        t("new SHA256Digest()", OK, () -> new SHA256Digest());
+        t("new MD5Digest()", strict(D), () -> new MD5Digest());
+        t("new MD4Digest()", strict(D), () -> new MD4Digest());
+        t("DESEngine.init", strict(D), () -> { new DESEngine().init(true, new KeyParameter(new byte[8])); return null; });
+        t("AESEngine.init 128", OK, () -> { AESEngine.newInstance().init(true, new KeyParameter(new byte[16])); return null; });
+        t("TwofishEngine.init (not in the registry: default)", strict(D), () -> { new TwofishEngine().init(true, new KeyParameter(new byte[16])); return null; });
+        t("BC RSAKeyPairGenerator 2048 " + (upgrade ? "(raised)" : ""), upgrade || mode.equals("audit") ? A : D, () -> {
+            RSAKeyPairGenerator g = new RSAKeyPairGenerator();
+            g.init(new RSAKeyGenerationParameters(BigInteger.valueOf(65537), new SecureRandom(), 2048, 80));
+            AsymmetricCipherKeyPair kp = g.generateKeyPair();
+            int b = ((RSAKeyParameters) kp.getPublic()).getModulus().bitLength();
+            if (upgrade && b != 3072) throw new IllegalStateException("not raised: " + b);
+            return "RSA-" + b;
+        });
+        t("BC ECKeyPairGenerator secp256k1 (curve not allowed)", strict(D), () -> {
+            org.bouncycastle.asn1.x9.X9ECParameters x9 = org.bouncycastle.asn1.x9.ECNamedCurveTable.getByName("secp256k1");
+            ECNamedDomainParameters dp = new ECNamedDomainParameters(org.bouncycastle.asn1.x9.ECNamedCurveTable.getOID("secp256k1"), x9);
+            ECKeyPairGenerator g = new ECKeyPairGenerator();
+            g.init(new ECKeyGenerationParameters(dp, new SecureRandom()));
+            return g.generateKeyPair();
+        });
+        t("BC HMac(SHA256), 4-byte key (audit)", OK, () -> { new HMac(new SHA256Digest()).init(new KeyParameter(new byte[4])); return null; });
+        t("BC PKCS5S2 (PBKDF2) 1 iteration", strict(D), () -> { PKCS5S2ParametersGenerator g = new PKCS5S2ParametersGenerator(); g.init(new byte[4], new byte[16], 1); return g.generateDerivedParameters(128); });
+        t("app removes BC constraints, then MD5", strict(D), () -> { CryptoServicesRegistrar.setServicesConstraints(null); return new MD5Digest(); });
+        t("BC primitives that skip checkConstraints: AsconHash256", strict(D), () -> { dig(new AsconHash256()); return null; });
+        t("  ... Poly1305", strict(D), () -> { new Poly1305().init(new KeyParameter(new byte[32])); return null; });
+        t("  ... SipHash", strict(D), () -> { new SipHash().init(new KeyParameter(new byte[16])); return null; });
+        t("  ... GOST3412_2015Engine", strict(D), () -> { new GOST3412_2015Engine().init(true, new KeyParameter(new byte[32])); return null; });
+
+        System.out.println("-- JCA with provider BC");
+        t("MessageDigest MD5 (BC)", strict(D), () -> MessageDigest.getInstance("MD5", "BC"));
+        t("Cipher DES (BC)", strict(D), () -> { Cipher.getInstance("DES/CBC/PKCS5Padding", "BC").init(Cipher.ENCRYPT_MODE, new SecretKeySpec(new byte[8], "DES")); return null; });
+        t("KeyPairGenerator RSA 2048 (BC) " + (upgrade ? "(raised)" : ""), upgrade || mode.equals("audit") ? A : D, () -> {
+            String b = bits(rsaGen("BC", 2048));
+            if (upgrade && !b.equals("RSA-3072")) throw new IllegalStateException("not raised: " + b);
+            return b;
+        });
+        t("RSA-OAEP SHA-256 (BC), RSA-3072", OK, () -> { Cipher c = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding", "BC"); c.init(Cipher.ENCRYPT_MODE, rsaGen("BC", 3072).getPublic()); return c.doFinal(new byte[1]); });
+        t("Signature SHA256withECDSA (BC), P-256", OK, () -> { KeyPairGenerator g = KeyPairGenerator.getInstance("EC", "BC"); g.initialize(new ECGenParameterSpec("P-256")); Signature s = Signature.getInstance("SHA256withECDSA", "BC"); s.initSign(g.generateKeyPair().getPrivate()); s.update((byte) 1); return s.sign(); });
+
+        if (Boolean.getBoolean("suite.network")) {
+            System.out.println("-- network");
+            t("HTTPS to github.com (JDK TLS internals)", A, () -> { javax.net.ssl.HttpsURLConnection c = (javax.net.ssl.HttpsURLConnection) new java.net.URL("https://github.com").openConnection(); c.setConnectTimeout(10000); return String.valueOf(c.getResponseCode()); });
+        }
+        System.out.println(bad == 0 ? "RESULT: " + total + " cases as expected" : "RESULT: " + bad + " of " + total + " unexpected");
+        System.exit(bad == 0 ? 0 : 1);
+    }
+}

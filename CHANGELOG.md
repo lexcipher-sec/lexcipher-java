@@ -6,6 +6,39 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0-alpha.2] - 2026-12-04
+
+The Java agent. Pre-release: interfaces may change; start with a policy in `audit` mode.
+
+### Added
+
+- `lexcipher-agent.jar` (`agent/`, Java 8+, Byte Buddy shaded): hooks every JCA service
+  instantiation and `getInstance`, SPI constructors, `Cipher` / `Signature` / `Mac` /
+  `KeyAgreement` init, `SecretKeyFactory` (PBKDF2), key pair generation, `SSLContext`
+  protocols, and Bouncy Castle (`checkConstraints` observed without installing a constraint,
+  every digest / engine / MAC, PBKDF2, RSA and EC key generation), also in shaded copies.
+- Native library (`liblexcipher_jni.so`): loads and verifies `policy.bin` with the provider's
+  loader and the trust anchors compiled in, answers the agent over JNI, and sends audit
+  events to `lexcipher-auditd` with the provider's audit code.
+- Fail closed: without a valid policy (or without the native library) application crypto is
+  denied; JDK-internal callers (TLS, `SecureRandom`, JAR verification) keep working.
+- RSA upgrade mode (on by default, `-Dlexcipher.rsa.upgrade=false`): too-small RSA key
+  requests are raised to the enforced minimum, for the JCA and Bouncy Castle.
+- Layer 1: TLS and certificate path settings derived from the policy at start-up.
+- `lexcipher-java status | check | gen` command.
+- RPM and DEB packages for amd64 and arm64 (EL9+ / Debian 12+ / Ubuntu 22.04+), with build
+  provenance.
+- Integration tests in CI: Temurin 8, 11, 17, 21, 25, 26 under strict, strict without
+  upgrade, audit and invalid-signature policies (57 cases each, bypass routes included), and
+  Keycloak under the audit policy.
+- `docs/architecture.md`: how algorithms and keys are filtered in OpenSSL and Java.
+- Engine: `Op::TlsCipher` (code 11) decides a TLS / JSSE cipher suite from its parts (key
+  exchange, signature, cipher, MAC); the agent does not call it yet (#6).
+
+### Changed
+
+- Engine: a name that is in no registry class takes the policy's global default action (#6).
+
 ## [0.1.0-alpha.1] - 2026-12-04
 
 First pre-release: the decision engine and its coverage tests. There is no Java agent and no
@@ -25,5 +58,6 @@ installable package yet.
 
 - `p384` 0.14: avoids `crypto-bigint` 0.5 (RUSTSEC-2026-0387).
 
-[Unreleased]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.1...HEAD
+[Unreleased]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.2...HEAD
+[0.1.0-alpha.2]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.1...v0.1.0-alpha.2
 [0.1.0-alpha.1]: https://github.com/lexcipher-sec/lexcipher-java/releases/tag/v0.1.0-alpha.1

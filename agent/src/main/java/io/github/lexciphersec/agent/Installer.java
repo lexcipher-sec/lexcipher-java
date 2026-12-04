@@ -1,0 +1,326 @@
+package io.github.lexciphersec.agent;
+
+import static net.bytebuddy.matcher.ElementMatchers.hasSuperType;
+import static net.bytebuddy.matcher.ElementMatchers.isAbstract;
+import static net.bytebuddy.matcher.ElementMatchers.isConstructor;
+import static net.bytebuddy.matcher.ElementMatchers.isStatic;
+import static net.bytebuddy.matcher.ElementMatchers.isSynthetic;
+import static net.bytebuddy.matcher.ElementMatchers.nameContains;
+import static net.bytebuddy.matcher.ElementMatchers.nameEndsWith;
+import static net.bytebuddy.matcher.ElementMatchers.nameStartsWith;
+import static net.bytebuddy.matcher.ElementMatchers.named;
+import static net.bytebuddy.matcher.ElementMatchers.namedOneOf;
+import static net.bytebuddy.matcher.ElementMatchers.not;
+import static net.bytebuddy.matcher.ElementMatchers.takesArgument;
+import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
+
+import java.io.File;
+import java.lang.instrument.Instrumentation;
+import java.lang.reflect.Method;
+import java.security.Security;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import net.bytebuddy.agent.builder.AgentBuilder;
+import net.bytebuddy.asm.Advice;
+import net.bytebuddy.description.type.TypeDescription;
+import net.bytebuddy.dynamic.ClassFileLocator;
+import net.bytebuddy.dynamic.DynamicType;
+import net.bytebuddy.utility.JavaModule;
+
+/** Runs once at {@code premain}, from the boot class path. */
+public final class Installer {
+    private Installer() {}
+
+    /** JCA classes hooked by name: loaded first so they are retransformed, not missed. */
+    private static final String[] PRELOAD = {
+        "java.security.Provider$Service", "java.security.MessageDigest", "java.security.Signature",
+        "java.security.KeyPairGenerator", "java.security.KeyPairGeneratorSpi", "javax.crypto.Cipher",
+        "javax.crypto.Mac", "javax.crypto.KeyAgreement", "javax.crypto.SecretKeyFactory",
+        "javax.crypto.KeyGenerator", "javax.net.ssl.SSLContext", "javax.crypto.KEM", "javax.crypto.KDF",
+    };
+
+    private static final String[] SPI_BASES = {
+        "java.security.MessageDigestSpi", "javax.crypto.CipherSpi", "java.security.SignatureSpi",
+        "javax.crypto.MacSpi", "javax.crypto.KeyAgreementSpi", "java.security.KeyPairGeneratorSpi",
+        "javax.crypto.KeyGeneratorSpi", "javax.crypto.SecretKeyFactorySpi", "javax.crypto.KEMSpi",
+        "javax.crypto.KDFSpi",
+    };
+
+    public static void install(Instrumentation inst, String args, File jar) throws Exception {
+        long t0 = System.nanoTime();
+        Hooks.enter(); // nothing we do here is checked
+        try {
+            agentArgs(args);
+            Hooks.log = Boolean.getBoolean("lexcipher.log");
+            Hooks.rsaUpgrade = !"false".equalsIgnoreCase(System.getProperty("lexcipher.rsa.upgrade"));
+            openJavaLang(inst);
+            String err = Native.LOAD_ERROR;
+            if (err == null) err = Native.init(System.getProperty("lexcipher.policy"));
+            Hooks.policyError = err;
+            if (err != null) {
+                System.err.println("lexcipher: no valid policy, application crypto calls will be refused: " + err);
+            } else {
+                layer1(Native.layer1());
+            }
+            // Shading relocates these names: they only affect our private copy of Byte Buddy.
+            // Class files newer than Byte Buddy knows; no Nexus (we inject no classes, and it
+            // would touch sun.misc.Unsafe, which Java 24+ warns about).
+            System.setProperty("net.bytebuddy.experimental", "true");
+            System.setProperty("net.bytebuddy.nexus.disabled", "true");
+            for (String c : PRELOAD) {
+                try {
+                    Class.forName(c, false, null);
+                } catch (ClassNotFoundException e) {
+                    // not in this Java version
+                }
+            }
+            readsAgent(inst);
+            builder(ClassFileLocator.ForJarFile.of(jar)).installOn(inst);
+        } finally {
+            Hooks.exit();
+        }
+        if (Hooks.log) {
+            System.err.printf("[lexcipher] agent installed in %d ms%n", (System.nanoTime() - t0) / 1_000_000);
+        }
+    }
+
+    /** {@code -javaagent:lexcipher-agent.jar=policy=/etc/lexcipher/x.bin,log=true}. */
+    private static void agentArgs(String args) {
+        if (args == null) return;
+        for (String kv : args.split(",")) {
+            int i = kv.indexOf('=');
+            if (i <= 0) continue;
+            String k = "lexcipher." + kv.substring(0, i).trim();
+            if (System.getProperty(k) == null) System.setProperty(k, kv.substring(i + 1).trim());
+        }
+    }
+
+    /** Layer 1: what the JDK's own configuration can enforce (TLS, certificate paths). */
+    static void layer1(String lines) {
+        if (lines == null) return;
+        for (String line : lines.split("\n")) {
+            String[] f = line.split(" ", 3);
+            if (f.length != 3) continue;
+            String key = f[1], value = f[2];
+            if (f[0].equals("S")) {
+                String cur = Security.getProperty(key);
+                Security.setProperty(key, cur == null || cur.trim().isEmpty() ? value : cur.trim() + ", " + value);
+            } else if (f[0].equals("P")) {
+                String cur = System.getProperty(key);
+                System.setProperty(key, cur == null ? value : intersect(cur, value));
+            } else if (f[0].equals("D") && System.getProperty(key) == null) {
+                System.setProperty(key, value);
+            }
+        }
+    }
+
+    /** The application's list, restricted to what the policy allows (the policy if none is left). */
+    static String intersect(String app, String allowed) {
+        Set<String> ok = new HashSet<String>();
+        for (String a : allowed.split(",")) ok.add(a.trim().toLowerCase(Locale.ROOT));
+        Set<String> out = new LinkedHashSet<String>();
+        for (String a : app.split(",")) {
+            String s = a.trim().replace("\"", "");
+            if (ok.contains(s.toLowerCase(Locale.ROOT))) out.add(s);
+        }
+        if (out.isEmpty()) return allowed;
+        StringBuilder b = new StringBuilder();
+        for (String s : out) b.append(b.length() == 0 ? "" : ",").append(s);
+        return b.toString();
+    }
+
+    /**
+     * Java 9+: code inlined into named modules ({@code java.base}, {@code jdk.crypto.ec}, an
+     * application module with Bouncy Castle) must be able to read the boot class path's
+     * unnamed module, where {@link Hooks} lives.
+     */
+    private static void readsAgent(Instrumentation inst) throws Exception {
+        Method getModule;
+        try {
+            getModule = Class.class.getMethod("getModule");
+        } catch (NoSuchMethodException e) {
+            return; // Java 8
+        }
+        Object ours = getModule.invoke(Hooks.class);
+        Class<?> moduleClass = Class.forName("java.lang.Module");
+        Class<?> layerClass = Class.forName("java.lang.ModuleLayer");
+        Object boot = layerClass.getMethod("boot").invoke(null);
+        @SuppressWarnings("unchecked")
+        Set<Object> modules = (Set<Object>) layerClass.getMethod("modules").invoke(boot);
+        Method redefine = Instrumentation.class.getMethod("redefineModule", moduleClass, Set.class, Map.class, Map.class, Set.class, Map.class);
+        Method modifiable = Instrumentation.class.getMethod("isModifiableModule", moduleClass);
+        for (Object m : modules) {
+            if (!(Boolean) modifiable.invoke(inst, m)) continue;
+            redefine.invoke(inst, m, Collections.singleton(ours), Collections.emptyMap(), Collections.emptyMap(),
+                Collections.emptySet(), Collections.emptyMap());
+        }
+    }
+
+    /**
+     * Java 9+: open {@code java.lang} to the boot class path's unnamed module, so that
+     * {@link Native} can load the library on behalf of {@code java.base}. Java 24+ warns about
+     * JNI from unnamed modules (JEP 472), and an agent cannot use the
+     * {@code Enable-Native-Access} manifest attribute; granting native access to all unnamed
+     * modules would also grant it to the application, which is not ours to decide.
+     */
+    private static void openJavaLang(Instrumentation inst) {
+        try {
+            Method getModule = Class.class.getMethod("getModule");
+            Class<?> moduleClass = Class.forName("java.lang.Module");
+            Object base = getModule.invoke(Object.class), ours = getModule.invoke(Hooks.class);
+            Method redefine = Instrumentation.class.getMethod("redefineModule", moduleClass, Set.class, Map.class, Map.class, Set.class, Map.class);
+            redefine.invoke(inst, base, Collections.emptySet(), Collections.emptyMap(),
+                Collections.singletonMap("java.lang", Collections.singleton(ours)), Collections.emptySet(), Collections.emptyMap());
+        } catch (Throwable t) {
+            // Java 8: nothing to open
+        }
+    }
+
+    private interface Visit {
+        DynamicType.Builder<?> apply(DynamicType.Builder<?> b);
+    }
+
+    private static AgentBuilder.Transformer t(final Visit v) {
+        return new AgentBuilder.Transformer() {
+            @Override
+            public DynamicType.Builder<?> transform(DynamicType.Builder<?> builder, TypeDescription type,
+                                                    ClassLoader loader, JavaModule module,
+                                                    java.security.ProtectionDomain pd) {
+                return v.apply(builder);
+            }
+        };
+    }
+
+    static AgentBuilder builder(final ClassFileLocator loc) {
+        final List<String> spiBases = new ArrayList<String>(java.util.Arrays.asList(SPI_BASES));
+        AgentBuilder b = new AgentBuilder.Default()
+            .disableClassFormatChanges()
+            .with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION)
+            .with(AgentBuilder.RedefinitionStrategy.DiscoveryStrategy.Reiterating.INSTANCE)
+            .with(AgentBuilder.InitializationStrategy.NoOp.INSTANCE)
+            .with(AgentBuilder.TypeStrategy.Default.REDEFINE)
+            .with(AgentBuilder.InjectionStrategy.Disabled.INSTANCE) // advice only: no class injection (no Unsafe)
+            .with(Boolean.getBoolean("lexcipher.debug") ? AgentBuilder.Listener.StreamWriting.toSystemError().withErrorsOnly()
+                : AgentBuilder.Listener.NoOp.INSTANCE)
+            // Never ours or Byte Buddy's; skip large namespaces that implement no crypto SPI.
+            .ignore(nameStartsWith("io.github.lexciphersec.agent.")
+                .or(isSynthetic())
+                .or(nameStartsWith("java.lang.")).or(nameStartsWith("java.util.")).or(nameStartsWith("java.io."))
+                .or(nameStartsWith("java.nio.")).or(nameStartsWith("java.time.")).or(nameStartsWith("java.text."))
+                .or(nameStartsWith("jdk.internal.")).or(nameStartsWith("sun.nio.")).or(nameStartsWith("sun.reflect."))
+                .or(nameStartsWith("kotlin.")).or(nameStartsWith("scala.")).or(nameStartsWith("groovy."))
+                .or(nameContains("$$Lambda")));
+
+        // JCA: every service instantiation, the transformation, and keying.
+        b = b.type(named("java.security.Provider$Service")).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.Service.class, loc).on(named("newInstance")));
+            }
+        }));
+        b = b.type(named("javax.crypto.Cipher")).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.CipherInit.class, loc)
+                        .on(named("init").and(takesArgument(0, int.class)).and(not(takesArguments(1)))));
+            }
+        }));
+        b = b.type(namedOneOf("java.security.MessageDigest", "java.security.Signature", "java.security.KeyPairGenerator",
+                "javax.crypto.Cipher", "javax.crypto.Mac", "javax.crypto.KeyAgreement", "javax.crypto.SecretKeyFactory",
+                "javax.crypto.KeyGenerator", "javax.crypto.KEM", "javax.crypto.KDF")).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.GetInstance.class, loc)
+                    .on(isStatic().and(named("getInstance")).and(takesArgument(0, String.class))));
+            }
+        }));
+        b = b.type(named("javax.net.ssl.SSLContext")).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.SslContext.class, loc)
+                    .on(isStatic().and(named("getInstance")).and(takesArgument(0, String.class))));
+            }
+        }));
+        b = b.type(named("java.security.Signature")).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.SignatureInitSign.class, loc).on(named("initSign")))
+                    .visit(Advice.to(Advices.SignatureInitVerify.class, loc).on(named("initVerify")));
+            }
+        }));
+        b = b.type(named("javax.crypto.Mac")).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.MacInit.class, loc).on(named("init").and(takesArguments(1).or(takesArguments(2)))));
+            }
+        }));
+        b = b.type(named("javax.crypto.KeyAgreement")).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.AgreementInit.class, loc).on(named("init")));
+            }
+        }));
+        b = b.type(named("javax.crypto.SecretKeyFactory")).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.SecretKeyFactory.class, loc).on(named("generateSecret")));
+            }
+        }));
+        // Key pairs: every generator (JDK, BC, any provider): the real key, and RSA upgrade.
+        b = b.type(hasSuperType(named("java.security.KeyPairGeneratorSpi")).and(not(isAbstract()))).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.KeyPairOut.class, loc).on(named("generateKeyPair").and(takesArguments(0)).and(not(isAbstract()))))
+                    .visit(Advice.to(Advices.UpgradeSize.class, loc)
+                        .on(named("initialize").and(takesArguments(2)).and(takesArgument(0, int.class)).and(not(isAbstract()))))
+                    .visit(Advice.to(Advices.UpgradeSpec.class, loc)
+                        .on(named("initialize").and(takesArguments(2)).and(takesArgument(0, java.security.spec.AlgorithmParameterSpec.class)).and(not(isAbstract()))));
+            }
+        }));
+        // SPI objects made without a service (reflection, `new`).
+        b = b.type(hasSuperType(namedOneOf(spiBases.toArray(new String[0]))).and(not(isAbstract()))).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.Spi.class, loc).on(isConstructor()));
+            }
+        }));
+
+        // Bouncy Castle, any package (shaded copies too).
+        b = b.type(nameEndsWith(".crypto.CryptoServicesRegistrar")).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.BcConstraints.class, loc).on(named("checkConstraints").and(takesArguments(1))));
+            }
+        }));
+        b = b.type(nameContains(".crypto.digests.").and(hasSuperType(nameEndsWith(".crypto.Digest"))).and(not(isAbstract()))).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.BcDigest.class, loc).on(isConstructor()));
+            }
+        }));
+        b = b.type(nameContains(".crypto.engines.")
+                .and(hasSuperType(nameEndsWith(".crypto.BlockCipher").or(nameEndsWith(".crypto.StreamCipher"))
+                    .or(nameEndsWith(".crypto.modes.AEADCipher")).or(nameEndsWith(".crypto.modes.AEADBlockCipher"))))
+                .and(not(isAbstract()))).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.BcCipherInit.class, loc).on(named("init").and(takesArguments(2)).and(takesArgument(0, boolean.class)).and(not(isAbstract()))));
+            }
+        }));
+        b = b.type(nameContains(".crypto.macs.").and(hasSuperType(nameEndsWith(".crypto.Mac"))).and(not(isAbstract()))).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.BcMacInit.class, loc).on(named("init").and(takesArguments(1)).and(not(isAbstract()))));
+            }
+        }));
+        b = b.type(nameEndsWith(".crypto.macs.HMac")).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.BcHmacInit.class, loc).on(named("init").and(takesArguments(1))));
+            }
+        }));
+        b = b.type(nameEndsWith(".crypto.PBEParametersGenerator")).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.BcPbe.class, loc).on(named("init").and(takesArguments(3))));
+            }
+        }));
+        b = b.type(nameEndsWith(".crypto.generators.RSAKeyPairGenerator").or(nameEndsWith(".crypto.generators.ECKeyPairGenerator"))).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                DynamicType.Builder<?> y = x.visit(Advice.to(Advices.BcKeyPair.class, loc).on(named("generateKeyPair").and(takesArguments(0))));
+                return y.visit(Advice.to(Advices.BcUpgrade.class, loc).on(named("init").and(takesArguments(1))));
+            }
+        }));
+        return b;
+    }
+}

@@ -1,0 +1,3 @@
+#!/bin/sh
+# lexcipher-java: status, check and gen for the installed policy (see `lexcipher-java help`).
+exec java -jar /usr/share/lexcipher/lexcipher-agent.jar "$@"

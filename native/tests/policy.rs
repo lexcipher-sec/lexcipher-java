@@ -1,0 +1,138 @@
+//! Policy authentication and Layer 1, end to end on real encoded files.
+use lexcipher_format::builder::PolicyBuilder;
+use lexcipher_format::layout::{AlgSet, PAYLOAD_LEN};
+use lexcipher_format::registry::{self, AlgClass};
+use lexcipher_format::{AlgMode, Backend, RsaOp, RuleMode, SigAlg};
+use lexcipher_jni::{layer1, policy};
+use p384::ecdsa::{Signature, SigningKey, signature::Signer};
+use p384::pkcs8::DecodePrivateKey;
+
+fn builder() -> PolicyBuilder {
+    let now = 1_800_000_000;
+    PolicyBuilder::new("t", 7, Backend::Default)
+        .unwrap()
+        .validity(now - 3600, now + 3600)
+        .default_action(AlgMode::Deny)
+        .alg(AlgClass::Digest, "MD5", AlgMode::Deny)
+        .unwrap()
+        .alg(AlgClass::Cipher, "DES-EDE3-CBC", AlgMode::Deny)
+        .unwrap()
+}
+
+fn key(name: &str) -> SigningKey {
+    let pem = std::fs::read_to_string(format!(
+        "{}/../tests/keys/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    SigningKey::from_pkcs8_pem(&pem).unwrap()
+}
+
+fn file(b: &PolicyBuilder, sig_alg: SigAlg, signer: Option<&SigningKey>) -> Vec<u8> {
+    let mut unsigned = vec![0u8; 4096];
+    b.encode(SigAlg::None, &[], &mut unsigned).unwrap();
+    let sig: Vec<u8> = match signer {
+        Some(k) => {
+            let s: Signature = k.sign(&unsigned[..PAYLOAD_LEN as usize]);
+            s.to_der().as_bytes().to_vec()
+        }
+        None => vec![],
+    };
+    let mut out = vec![0u8; 4096];
+    let n = b.encode(sig_alg, &sig, &mut out).unwrap();
+    out.truncate(n);
+    out
+}
+
+const NOW: i64 = 1_800_000_000;
+
+#[test]
+fn only_policies_signed_by_a_compiled_anchor_load() {
+    let b = builder();
+    let good = file(
+        &b,
+        SigAlg::EcdsaP384Sha384,
+        Some(&key("TEST-ONLY-policy-signing.pem")),
+    );
+    let wrong = file(
+        &b,
+        SigAlg::EcdsaP384Sha384,
+        Some(&key("TEST-ONLY-wrong-key.pem")),
+    );
+    let unsigned = file(&b, SigAlg::None, None);
+    if policy::anchor_count() > 0 {
+        // CI builds with the TEST-ONLY anchors.
+        let p = policy::verify_bytes(&good, NOW).unwrap();
+        assert_eq!(p.profile_id(), "t");
+        let mut tampered = good.clone();
+        tampered[200] ^= 1;
+        assert!(policy::verify_bytes(&tampered, NOW).is_err());
+        assert!(policy::verify_bytes(&good, NOW + 7200).is_err(), "expired");
+    } else {
+        assert!(
+            policy::verify_bytes(&good, NOW).is_err(),
+            "no anchor: nothing loads"
+        );
+    }
+    assert!(policy::verify_bytes(&wrong, NOW).is_err());
+    assert!(
+        policy::verify_bytes(&unsigned, NOW).is_err(),
+        "unsigned never loads"
+    );
+    assert!(policy::verify_bytes(&good[..100], NOW).is_err());
+}
+
+fn set(class: AlgClass, names: &[&str]) -> AlgSet {
+    let mut s = AlgSet::EMPTY;
+    for n in names {
+        s.insert(registry::lookup(class, n).unwrap().idx);
+    }
+    s
+}
+
+#[test]
+fn layer1_only_carries_what_the_jdk_can_enforce() {
+    let b = builder()
+        .tls(
+            set(AlgClass::TlsGroup, &["x25519", "secp256r1"]),
+            set(
+                AlgClass::TlsSigalg,
+                &["ecdsa_secp256r1_sha256", "rsa_pkcs1_sha224"],
+            ),
+            12,
+            RuleMode::Enforce,
+        )
+        .rsa(RsaOp::Verify, 2048, 16384, 65537, 0xff, RuleMode::Enforce)
+        .rsa(RsaOp::Keygen, 3072, 16384, 65537, 0xff, RuleMode::Audit);
+    let out = layer1::render(b.payload());
+    let line = |k: &str| {
+        out.lines()
+            .find(|l| l.split(' ').nth(1) == Some(k))
+            .unwrap_or_else(|| panic!("{k} missing in\n{out}"))
+            .to_owned()
+    };
+    let tls = line("jdk.tls.disabledAlgorithms");
+    for t in ["MD5", "RSA keySize < 2048", "TLSv1.1", "3DES_EDE_CBC"] {
+        assert!(tls.contains(t), "{tls}");
+    }
+    assert!(!tls.contains("TLSv1.2"), "{tls}");
+    assert!(line("jdk.certpath.disabledAlgorithms").contains("MD5"));
+    assert_eq!(
+        line("jdk.tls.namedGroups"),
+        "P jdk.tls.namedGroups secp256r1,x25519"
+    );
+    assert!(line("jdk.tls.client.SignatureSchemes").contains("rsa_sha224"));
+    assert_eq!(
+        line("jdk.tls.client.protocols"),
+        "P jdk.tls.client.protocols TLSv1.3,TLSv1.2"
+    );
+    // keygen in audit mode: the JDK default size is still raised (no failure possible).
+    assert!(line("jdk.security.defaultKeySize").contains("RSA:3072"));
+
+    // TLS rule off: no TLS restriction beyond what the tables deny.
+    let off = layer1::render(builder().payload());
+    assert!(
+        !off.contains("namedGroups") && !off.contains("TLSv1"),
+        "{off}"
+    );
+}

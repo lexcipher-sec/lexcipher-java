@@ -1,0 +1,37 @@
+# nfpm: the RPM (EL9 and later) and DEB (Debian 12 / Ubuntu 22.04 and later) packages.
+# Rendered with envsubst before nfpm runs (see .github/workflows/release.yml):
+#   VERSION, ARCH (amd64|arm64), SO (release liblexcipher_jni.so), JAR (lexcipher-agent.jar)
+name: lexcipher-java
+version: ${VERSION}
+arch: ${ARCH}
+platform: linux
+section: admin
+priority: optional
+maintainer: lexcipher-sec <https://github.com/lexcipher-sec>
+description: |
+  Java agent that enforces the lexcipher crypto policy.
+  Allows, denies or audits algorithms, key sizes and TLS parameters in every JVM
+  (Java 8 and later) started with -javaagent, according to the same signed policy.bin
+  as the lexcipher OpenSSL provider. Includes the agent jar, its native policy engine
+  (liblexcipher_jni.so) and the lexcipher-java command.
+vendor: lexcipher-sec
+homepage: https://github.com/lexcipher-sec/lexcipher-java
+license: Apache-2.0
+
+contents:
+  - src: ${SO}
+    dst: /usr/lib/lexcipher/liblexcipher_jni.so
+    file_info: { mode: 0755 }
+  - src: ${JAR}
+    dst: /usr/share/lexcipher/lexcipher-agent.jar
+    file_info: { mode: 0644 }
+  - src: packaging/lexcipher-java
+    dst: /usr/bin/lexcipher-java
+    file_info: { mode: 0755 }
+  - src: README.md
+    dst: /usr/share/doc/lexcipher-java/README.md
+  - src: LICENSE
+    dst: /usr/share/licenses/lexcipher-java/LICENSE
+  - dst: /etc/lexcipher
+    type: dir
+    file_info: { mode: 0755 }
