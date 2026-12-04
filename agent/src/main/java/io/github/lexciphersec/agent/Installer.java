@@ -243,6 +243,19 @@ public final class Installer {
                     .on(isStatic().and(named("getInstance")).and(takesArgument(0, String.class))));
             }
         }));
+        // Cipher suites chosen by the application (the JDK's implementations live in sun.security.ssl).
+        b = b.type(named("javax.net.ssl.SSLParameters")).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.TlsSuites.class, loc).on(named("setCipherSuites").and(takesArguments(String[].class))));
+            }
+        }));
+        b = b.type(hasSuperType(namedOneOf("javax.net.ssl.SSLSocket", "javax.net.ssl.SSLServerSocket", "javax.net.ssl.SSLEngine"))
+                .and(not(isAbstract()))).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.TlsSuites.class, loc)
+                    .on(named("setEnabledCipherSuites").and(takesArguments(String[].class)).and(not(isAbstract()))));
+            }
+        }));
         b = b.type(named("java.security.Signature")).transform(t(new Visit() {
             public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
                 return x.visit(Advice.to(Advices.SignatureInitSign.class, loc).on(named("initSign")))

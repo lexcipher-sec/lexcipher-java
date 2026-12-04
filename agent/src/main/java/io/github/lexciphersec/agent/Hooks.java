@@ -44,7 +44,7 @@ public final class Hooks {
 
     // Operation codes: keep in sync with native/src/decide.rs `Op`.
     static final int DIGEST = 1, CIPHER = 2, HMAC = 3, PBKDF2 = 4, JCA = 5, RSA = 6, EC = 7,
-        BC = 8, BC_PRIMITIVE = 9, TLS_PROTOCOL = 10;
+        BC = 8, BC_PRIMITIVE = 9, TLS_PROTOCOL = 10, TLS_CIPHER = 11;
 
     /** Set by {@link Installer}: without a policy every decision is deny. */
     static volatile String policyError = "agent not initialised";
@@ -109,7 +109,8 @@ public final class Hooks {
             || c.startsWith("javax.crypto.") || c.startsWith("javax.net.ssl.") || c.startsWith("sun.security.jca.")
             || c.startsWith("java.lang.reflect.") || c.startsWith("java.lang.invoke.")
             || c.startsWith("jdk.internal.reflect.") || c.startsWith("sun.reflect.")
-            || c.equals("java.lang.Class") || e.getMethodName().equals("<init>");
+            || c.equals("java.lang.Class") || e.getMethodName().equals("<init>")
+            || e.getMethodName().equals("setEnabledCipherSuites");
     }
 
     /** Is the first caller outside the crypto API part of the JDK itself? */
@@ -172,20 +173,21 @@ public final class Hooks {
     }
 
     private static void act(String r, int op, String alg, long a, long b, String detail, Denial denial, boolean quiet) {
-        boolean deny = r.charAt(0) == 'D';
-        String msg = "lexcipher: " + r.substring(1);
-        if (!quiet) {
-            if (policyError == null) {
-                enter();
-                try {
-                    Native.event(op, alg, a, b, detail);
-                } finally {
-                    exit();
-                }
+        if (!quiet) report(r, op, alg, a, b, detail);
+        if (r.charAt(0) == 'D') throw Hooks.<RuntimeException>sneaky(denial.make("lexcipher: " + r.substring(1)));
+    }
+
+    /** Audit event (and the optional stderr line) for an audit or deny answer. */
+    private static void report(String r, int op, String alg, long a, long b, String detail) {
+        if (policyError == null) {
+            enter();
+            try {
+                Native.event(op, alg, a, b, detail);
+            } finally {
+                exit();
             }
-            if (log) System.err.println("[lexcipher] " + (deny ? "deny: " : "audit: ") + r.substring(1));
         }
-        if (deny) throw Hooks.<RuntimeException>sneaky(denial.make(msg));
+        if (log) System.err.println("[lexcipher] " + (r.charAt(0) == 'D' ? "deny: " : "audit: ") + r.substring(1));
     }
 
     // ------------------------------------------------------------------ JCA
@@ -226,6 +228,30 @@ public final class Hooks {
     public static void sslContext(String protocol) {
         if (inside() || protocol == null) return;
         enforce(TLS_PROTOCOL, protocol, 0, 0, "", NO_SUCH_ALG);
+    }
+
+    /**
+     * Cipher suites the application enables itself ({@code setEnabledCipherSuites} on a socket,
+     * server socket or engine; {@code SSLParameters.setCipherSuites}). Denied suites are
+     * removed, audited ones stay and are reported. Layer 1 already keeps denied suites out of
+     * every handshake; this makes the choice visible where the application makes it. If no
+     * suite is left the call fails, as it would for a list of unsupported suites.
+     */
+    public static String[] tlsSuites(String[] suites) {
+        if (inside() || suites == null || suites.length == 0 || jdkInternal()) return suites;
+        java.util.List<String> keep = new java.util.ArrayList<String>(suites.length);
+        String denied = null;
+        for (String s : suites) {
+            String r = s == null ? null : check(TLS_CIPHER, s, 0, 0, "");
+            if (r != null) report(r, TLS_CIPHER, s, 0, 0, "");
+            if (r != null && r.charAt(0) == 'D') {
+                if (denied == null) denied = r.substring(1);
+            } else {
+                keep.add(s);
+            }
+        }
+        if (keep.isEmpty()) throw new IllegalArgumentException("lexcipher: no cipher suite allowed by policy (" + denied + ")");
+        return denied == null ? suites : keep.toArray(new String[0]);
     }
 
     /** An SPI object constructed directly (reflection, {@code new}) instead of via a service. */

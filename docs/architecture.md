@@ -166,6 +166,7 @@ whatever provider or API the application uses.
 | Key agreement | `KeyAgreement.init` | EC curve, DH size |
 | PBKDF2 | `SecretKeyFactory.generateSecret(PBEKeySpec)` | iterations, salt length, PRF |
 | Key pairs | `KeyPairGenerator.initialize` / `generateKeyPair` | size and curve of the key actually generated |
+| TLS cipher suites | `setEnabledCipherSuites` on every `SSLSocket` / `SSLServerSocket` / `SSLEngine`, `SSLParameters.setCipherSuites` | each suite by its parts (key exchange, signature, cipher, MAC); denied suites are removed from the list, audited ones reported; an empty result fails the call |
 | Bouncy Castle (any package, shaded too) | `CryptoServicesRegistrar.checkConstraints` | BC reports every service with its name, purpose and security strength |
 | Bouncy Castle primitives | constructors / `init` of every class in `crypto.digests`, `crypto.engines`, `crypto.macs` | direct use of the lightweight API (`new SHA1Digest()`) |
 
@@ -284,7 +285,7 @@ the picture is clean.
 | **Inventory** (`tests/inventory/`, `tools/inventory/run.sh`) | Every service name of Temurin 8, 11, 17, 21, 25 and 26 and of Bouncy Castle 1.87 (≈ 1,900 JCA names, 162 BC primitives, 178 BC constraint reports) is listed. CI regenerates it weekly and fails when a JDK or BC release adds a name. |
 | **Coverage test** (`native/tests/coverage.rs`) | Every inventoried name maps to the registry, or matches a family in `tests/inventory/unmapped.txt` with a written reason (algorithms OpenSSL does not have). A pattern that no longer matches anything also fails. |
 | **Composition test** (`native/tests/composition.rs`) | Every part of a name can deny it on its own; names with unknown parts are denied under a deny-by-default policy. |
-| **Integration** (`tests/java/run.sh`, `tests/keycloak/run.sh`) | The agent on Temurin 8 → 26 under four policies (strict, strict without RSA upgrade, audit, invalid signature), 61 cases each including the bypass routes; Keycloak under the audit policy. |
+| **Integration** (`tests/java/run.sh`, `tests/keycloak/run.sh`) | The agent on Temurin 8 → 26 under four policies (strict, strict without RSA upgrade, audit, invalid signature), 64 cases each including the bypass routes; Keycloak under the audit policy. |
 | **Policy authentication** (`native/tests/policy.rs`) | Only files signed by a compiled-in anchor load; tampered, expired, unsigned and wrong-key files do not. |
 | **Fuzzing** (`fuzz/`, weekly + on change) | Any name, any numbers, any policy shape: the engine never panics (it runs inside the JVM). |
 | **Upstream drift** (CI) | The vendored loader and audit modules are byte-identical to the pinned lexcipher-openssl tag. |
@@ -300,7 +301,8 @@ the picture is clean.
 | Legacy / bypass paths | `Provider.Service.newInstance`, reflection on SPI classes, lazy provider selection, OIDs and lower-case aliases, `Cipher.init` overloads, `SealedObject`, BC primitives that never report to `checkConstraints`, `setServicesConstraints(null)`: none slips. |
 | Fail closed | A policy signed with an unknown key: application crypto denied, `SecureRandom` and the JVM's internals still working. |
 | RSA upgrade | `initialize(2048)` under an enforced 3072 minimum produces 3072-bit keys on JCA and BC; with the upgrade off it is denied. The same holds for `generateKeyPair()` / `genKeyPair()` without `initialize` (provider default size). |
-| Audit mode | The same 61 cases all pass and are reported (dozens of distinct events). |
+| TLS cipher suites chosen by the application | 3DES and RC4 suites are removed from `setEnabledCipherSuites` / `SSLParameters` lists under the strict policy; a list of only denied suites is refused; under audit they stay and are reported. |
+| Audit mode | The same 64 cases all pass and are reported (dozens of distinct events). |
 | A real application (Keycloak 26) | Starts, issues tokens, serves the admin API. Its audit stream shows MD5 and SHA-1 (Liquibase checksums), RSA-2048 realm keys and BLAKE2b (Argon2): why rollouts start in `audit` mode. |
 | Cost (prototype measurement) | 0.4–0.75 s added at start-up (instrumentation); about +0.9 µs per `Cipher` call. |
 

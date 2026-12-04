@@ -80,6 +80,14 @@ public class Suite {
         d.doFinal(new byte[d.getDigestSize()], 0);
     }
 
+    /** The weak suite must be gone under an enforced policy and still there under audit. */
+    static String kept(String[] suites, String weak) {
+        boolean has = false; // the JDK may report a suite under its SSL_ alias
+        for (String x : suites) has |= x.substring(x.indexOf('_')).equals(weak.substring(weak.indexOf('_')));
+        if (has != mode.equals("audit")) throw new IllegalStateException("enabled: " + java.util.Arrays.toString(suites));
+        return java.util.Arrays.toString(suites);
+    }
+
     /** Under an enforced policy, a generated key below the RSA minimum (3072) is a failure. */
     static String strong(KeyPair kp) {
         String b = bits(kp);
@@ -139,6 +147,21 @@ public class Suite {
         t("SSLContext TLSv1.3", OK, () -> javax.net.ssl.SSLContext.getInstance("TLSv1.3"));
         t("SSLContext TLSv1 (below the minimum)", strict(D), () -> javax.net.ssl.SSLContext.getInstance("TLSv1"));
         t("SSLContext.getDefault + socket factory", OK, () -> javax.net.ssl.SSLContext.getDefault().getSocketFactory());
+        t("SSLSocket.setEnabledCipherSuites: 3DES suite removed", OK, () -> {
+            javax.net.ssl.SSLSocket so = (javax.net.ssl.SSLSocket) javax.net.ssl.SSLContext.getDefault().getSocketFactory().createSocket();
+            so.setEnabledCipherSuites(new String[] {"TLS_AES_128_GCM_SHA256", "TLS_RSA_WITH_3DES_EDE_CBC_SHA"});
+            return kept(so.getEnabledCipherSuites(), "TLS_RSA_WITH_3DES_EDE_CBC_SHA");
+        });
+        t("SSLEngine.setEnabledCipherSuites: only a 3DES suite", strict(D), () -> {
+            javax.net.ssl.SSLEngine en = javax.net.ssl.SSLContext.getDefault().createSSLEngine();
+            en.setEnabledCipherSuites(new String[] {"TLS_RSA_WITH_3DES_EDE_CBC_SHA"});
+            return java.util.Arrays.toString(en.getEnabledCipherSuites());
+        });
+        t("SSLParameters.setCipherSuites: RC4 suite removed", OK, () -> {
+            javax.net.ssl.SSLParameters sp = new javax.net.ssl.SSLParameters();
+            sp.setCipherSuites(new String[] {"TLS_AES_256_GCM_SHA384", "SSL_RSA_WITH_RC4_128_SHA"});
+            return kept(sp.getCipherSuites(), "SSL_RSA_WITH_RC4_128_SHA");
+        });
 
         System.out.println("-- bypass routes");
         t("Provider.Service.newInstance(MessageDigest MD5)", strict(D), () -> spi("MessageDigest", "MD5"));
