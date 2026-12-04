@@ -32,6 +32,12 @@ The Java agent. Pre-release: interfaces may change; start with a policy in `audi
   upgrade, audit and invalid-signature policies (57 cases each, bypass routes included), and
   Keycloak under the audit policy.
 - `docs/architecture.md`: how algorithms and keys are filtered in OpenSSL and Java.
+- Engine: `Op::TlsCipher` (code 11) decides a TLS / JSSE cipher suite from its parts (key
+  exchange, signature, cipher, MAC); the agent does not call it yet (#6).
+
+### Changed
+
+- Engine: a name that is in no registry class takes the policy's global default action (#6).
 
 ## [0.1.0-alpha.1] - 2026-12-04
 
