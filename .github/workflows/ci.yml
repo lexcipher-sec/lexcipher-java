@@ -78,7 +78,8 @@ jobs:
           cargo install --locked --git https://github.com/lexcipher-sec/lexcipher-openssl --tag "$tag" lexcipherctl
       # Dev build: TEST-ONLY anchors, test policy path, audit events on stderr. Never shipped.
       - run: LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex cargo build --features dev -p lexcipher-jni
-      - run: mvn -B -q -f agent/pom.xml package
+      # Maven Central has transient failures: retry (dependencies are cached between tries).
+      - run: for i in 1 2 3; do mvn -B -q -f agent/pom.xml package && exit 0; sleep 10; done; exit 1
       # Strict / strict without RSA upgrade / audit / no valid policy, on every supported Java.
       - run: ENGINE=docker SUITE_OPTS=-Dsuite.network=true tests/java/run.sh
       # Keycloak's image (UBI 9) has an older glibc than this runner: build at the EL9 baseline.
