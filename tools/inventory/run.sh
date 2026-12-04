@@ -8,9 +8,27 @@ ENGINE=${ENGINE:-podman}
 BC=${1:-1.87}
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/cls" "$W/jars"
-for a in bcprov-jdk18on bcprov-jdk15to18; do
-  curl -sfL --retry 5 --retry-all-errors --retry-delay 3 -o "$W/jars/$a.jar" "https://repo1.maven.org/maven2/org/bouncycastle/$a/$BC/$a-$BC.jar"
-done
+# SHA-256 of the Bouncy Castle jars (Maven Central's own .sha256 files). A new BC version
+# needs its two hashes here: the jars run inside the inventory containers.
+declare -A SHA=(
+  [bcprov-jdk18on-1.87]=12d2d3dd82a9ec15e92ec7c7943ee64f6097c6dc12c07e984f1693b77565b9aa
+  [bcprov-jdk15to18-1.87]=0f1ae1e90adbdf1804f53c5bd3b5e43085ae367c0bd82f1035911a810d9e796d
+)
+MIRRORS=(https://repo1.maven.org/maven2 https://maven-central.storage-download.googleapis.com/maven2)
+fetch() {  # artifact -> $W/jars/<artifact>.jar, from the first mirror that serves the right bytes
+  local a=$1 want=${SHA[$1-$BC]:?no pinned SHA-256 for $1 $BC}
+  for m in "${MIRRORS[@]}"; do
+    if curl -sSfL --retry 3 --retry-all-errors --retry-delay 2 -o "$W/jars/$a.jar" \
+         "$m/org/bouncycastle/$a/$BC/$a-$BC.jar" &&
+       echo "$want  $W/jars/$a.jar" | sha256sum -c --quiet -; then
+      return 0
+    fi
+    echo "warning: $m failed for $a $BC, trying the next mirror" >&2
+  done
+  echo "error: could not fetch a verified $a $BC" >&2
+  return 1
+}
+for a in bcprov-jdk18on bcprov-jdk15to18; do fetch "$a"; done
 cp tools/inventory/Inventory.java "$W/"
 run() { $ENGINE run --rm -v "$W:/w:Z" -w /w "docker.io/library/eclipse-temurin:$1-jdk" "${@:2}"; }
 run 8 javac -nowarn -source 8 -target 8 -d cls Inventory.java

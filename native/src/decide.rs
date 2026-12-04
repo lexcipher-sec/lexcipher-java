@@ -501,7 +501,7 @@ fn pbe(p: &Payload, alg: &str) -> Decision {
     let rest = u.strip_prefix("PBEWITH").unwrap_or(u);
     let Some((d, c)) = rest.split_once("AND") else {
         // "PBEWithHmacSHA256" (key factory / Mac): PBKDF2 with that PRF.
-        return pbkdf2(p, rest, -1, -1);
+        return pbkdf2(p, rest, None, None);
     };
     let c = c.trim_end_matches("-OPENSSL").trim_end_matches("-BC");
     // Key size spelled in the name: "128BITAES-CBC", "40BITRC4", "2-KEYTRIPLEDES-CBC".
@@ -570,18 +570,20 @@ fn hmac(p: &Payload, alg: &str, key_len: i64) -> Decision {
     worst(ds)
 }
 
-fn pbkdf2(p: &Payload, prf: &str, iterations: i64, salt: i64) -> Decision {
+/// PBKDF2 with `prf`. `iterations` / `salt_bytes` are known only at key derivation
+/// (`SecretKeyFactory.generateSecret`), not when the factory is created.
+fn pbkdf2(p: &Payload, prf: &str, iterations: Option<u64>, salt_bytes: Option<usize>) -> Decision {
     let d = hmac_digest(prf);
     let def = digest_def(&d);
     let mut ds = vec![
         table(p, AlgClass::Kdf, lookup(AlgClass::Kdf, "PBKDF2"), "PBKDF2"),
         table(p, AlgClass::Digest, def, &d),
     ];
-    if iterations >= 0 {
+    if iterations.is_some() {
         ds.push(from_verdict(
             p.eval_pbkdf2(&Pbkdf2Facts {
-                iterations: Some(iterations as u64),
-                salt_len: (salt >= 0).then_some(salt as usize),
+                iterations,
+                salt_len: salt_bytes,
                 digest_idx: def.map(|x| x.idx),
             }),
             "PBKDF2",
@@ -679,9 +681,9 @@ fn kdf_name(p: &Payload, alg: &str) -> Option<Decision> {
     if let Some(r) = u.strip_prefix("PBKDF2WITH") {
         // PBKDF2WithHmacSHA256; BC's PBKDF2WithASCII / With8BIT / WithUTF8 use HMAC-SHA1.
         return Some(if r.starts_with("HMAC") {
-            pbkdf2(p, r, -1, -1)
+            pbkdf2(p, r, None, None)
         } else {
-            pbkdf2(p, "SHA1", -1, -1)
+            pbkdf2(p, "SHA1", None, None)
         });
     }
     Some(match u.as_str() {
@@ -1488,7 +1490,7 @@ pub fn decide(p: &Payload, q: &Query) -> Decision {
         Op::Digest => digest(p, q.alg),
         Op::Cipher => cipher(p, q.alg, q.a, q.flag("init"), q.flag("aead")),
         Op::Hmac => hmac(p, q.alg, q.a),
-        Op::Pbkdf2 => pbkdf2(p, q.alg, q.a, q.b),
+        Op::Pbkdf2 => pbkdf2(p, q.alg, u64::try_from(q.a).ok(), usize::try_from(q.b).ok()),
         Op::Jca => jca(p, q.detail, q.alg),
         Op::Rsa => rsa(p, q, q.a),
         Op::Ec => ec(p, q.alg, q.purpose()),
