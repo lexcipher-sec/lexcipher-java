@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0-alpha.1] - 2026-12-04
+
+First pre-release: the decision engine and its coverage tests. There is no Java agent and no
+installable package yet.
+
 ### Added
 
 - Decision engine (`native/`, Rust): maps Java (JCA) and Bouncy Castle algorithm names onto the
@@ -15,3 +20,10 @@ All notable changes to this project are documented here. The format follows
   17, 21, 25 and 26 and of Bouncy Castle 1.87, checked in CI; names outside the OpenSSL registry
   are listed with a reason in `tests/inventory/unmapped.txt`.
 - Composition tests: every part of a name (digest, cipher, KDF, key) can deny it.
+
+### Security
+
+- `p384` 0.14: avoids `crypto-bigint` 0.5 (RUSTSEC-2026-0387).
+
+[Unreleased]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.1...HEAD
+[0.1.0-alpha.1]: https://github.com/lexcipher-sec/lexcipher-java/releases/tag/v0.1.0-alpha.1
