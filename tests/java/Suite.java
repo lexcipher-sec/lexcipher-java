@@ -80,6 +80,14 @@ public class Suite {
         d.doFinal(new byte[d.getDigestSize()], 0);
     }
 
+    /** Under an enforced policy, a generated key below the RSA minimum (3072) is a failure. */
+    static String strong(KeyPair kp) {
+        String b = bits(kp);
+        int n = Integer.parseInt(b.substring(4));
+        if (!mode.equals("audit") && n < 3072) throw new IllegalStateException("weak key returned: " + b);
+        return b;
+    }
+
     static String bits(KeyPair kp) {
         return "RSA-" + ((RSAPublicKey) kp.getPublic()).getModulus().bitLength();
     }
@@ -176,6 +184,13 @@ public class Suite {
             if (upgrade && !b.equals("RSA-3072")) throw new IllegalStateException("not raised: " + b);
             return b;
         });
+        // No initialize(): the provider's default size. A weak default must never reach the app.
+        t("KeyPairGenerator RSA, no initialize (JDK default)", OK, () -> strong(KeyPairGenerator.getInstance("RSA", "SunRsaSign").generateKeyPair()));
+        t("KeyPairGenerator RSA, no initialize, genKeyPair (JDK)", OK, () -> strong(KeyPairGenerator.getInstance("RSA", "SunRsaSign").genKeyPair()));
+        t("KeyPairGenerator RSA, no initialize (BC default 2048)", upgrade || mode.equals("audit") ? A : D,
+            () -> strong(KeyPairGenerator.getInstance("RSA", "BC").generateKeyPair()));
+        t("KeyPairGenerator RSA, no initialize, genKeyPair (BC)", upgrade || mode.equals("audit") ? A : D,
+            () -> strong(KeyPairGenerator.getInstance("RSA", "BC").genKeyPair()));
         t("RSA-OAEP SHA-256 (BC), RSA-3072", OK, () -> { Cipher c = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding", "BC"); c.init(Cipher.ENCRYPT_MODE, rsaGen("BC", 3072).getPublic()); return c.doFinal(new byte[1]); });
         t("Signature SHA256withECDSA (BC), P-256", OK, () -> { KeyPairGenerator g = KeyPairGenerator.getInstance("EC", "BC"); g.initialize(new ECGenParameterSpec("P-256")); Signature s = Signature.getInstance("SHA256withECDSA", "BC"); s.initSign(g.generateKeyPair().getPrivate()); s.update((byte) 1); return s.sign(); });
 
