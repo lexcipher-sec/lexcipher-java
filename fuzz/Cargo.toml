@@ -1,0 +1,25 @@
+[package]
+name = "lexcipher-java-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+lexcipher-jni = { path = "../native" }
+lexcipher-format = { git = "https://github.com/lexcipher-sec/lexcipher-openssl", tag = "v0.2.1" }
+
+# Not part of the main workspace: needs nightly and libFuzzer.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "decide"
+path = "fuzz_targets/decide.rs"
+test = false
+doc = false
+bench = false

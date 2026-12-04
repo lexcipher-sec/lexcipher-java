@@ -26,11 +26,11 @@ Bouncy Castle they already use. A Java agent (`-javaagent:lexcipher-agent.jar`, 
 observes the points where every algorithm is chosen and keyed, and asks a small native library
 whether the signed policy (`policy.bin`) allows it:
 
-```
-application ──▶ JCA / Bouncy Castle ──▶ agent hook ──▶ liblexcipher_jni.so ──▶ allow / audit / deny
-                                                        (verifies policy.bin, same format and
-                                                         rules as the OpenSSL provider)
-```
+<p align="center">
+  <img src="docs/assets/architecture.svg" alt="The application calls the JCA or Bouncy Castle; the lexcipher agent's hooks ask liblexcipher_jni.so, which maps the Java name onto the policy registry and returns allow, audit or deny. policy.bin, signed by lexcipherctl, is shared with the lexcipher-openssl provider." width="100%">
+</p>
+
+<sub>Source: <a href="docs/assets/architecture.excalidraw"><code>docs/assets/architecture.excalidraw</code></a> (open in <a href="https://excalidraw.com">excalidraw.com</a>).</sub>
 
 - **One policy for OpenSSL and Java.** The native library uses `lexcipher-format`, the policy
   format, algorithm registry and rule evaluation of lexcipher-openssl.

@@ -467,3 +467,47 @@ fn unknown_parts_never_pass_silently() {
         );
     }
 }
+
+/// Every inventoried name under every operation and a range of numbers: no panic. (The
+/// fuzz workflow goes further; this runs on stable in every CI build.)
+#[test]
+fn no_name_panics_under_any_op() {
+    let all = policy(None);
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/inventory/");
+    for f in ["jca.tsv", "bcprim.tsv", "bccheck.tsv"] {
+        for line in std::fs::read_to_string(format!("{dir}{f}"))
+            .unwrap()
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+        {
+            let cols: Vec<&str> = line.split('\t').collect();
+            for name in &cols[..2] {
+                for op in 1..=10 {
+                    for (a, b) in [
+                        (0, 0),
+                        (-1, -1),
+                        (40, 3),
+                        (i64::MAX, i64::MIN),
+                        (4096, 65537),
+                    ] {
+                        for detail in [
+                            cols[0],
+                            "",
+                            "init;aead",
+                            "KEYGEN;rsa=1024;curve=oid:1.3.132.0.34;param=ML-DSA-65",
+                        ] {
+                            let q = Query {
+                                op: Op::from_i32(op).unwrap(),
+                                alg: name,
+                                a,
+                                b,
+                                detail,
+                            };
+                            let _ = decide(all.payload(), &q).message();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

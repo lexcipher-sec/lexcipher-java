@@ -1,0 +1,49 @@
+# libFuzzer (cargo-fuzz) on the decision engine: every name an application can pass, every
+# policy shape. The engine runs inside the JVM, so it must never panic.
+name: fuzz
+on:
+  pull_request:
+    paths: [native/**, fuzz/**, .github/workflows/fuzz.yml]
+  push:
+    branches: [main]
+    paths: [native/**, fuzz/**, .github/workflows/fuzz.yml]
+  schedule:
+    - cron: "40 3 * * 1"   # weekly, longer run
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    name: fuzz (decide)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_FUZZ_VERSION: 0.13.2
+      SECONDS_TO_RUN: ${{ github.event_name == 'schedule' && 1800 || 180 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: echo "LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with: { toolchain: nightly }
+      - run: cargo install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
+      # Seed corpus: every real Java / Bouncy Castle name from the inventory, under each op.
+      - name: Seed corpus
+        run: |
+          mkdir -p fuzz/corpus/decide
+          i=0
+          grep -hv '^#' tests/inventory/jca.tsv tests/inventory/bcprim.tsv tests/inventory/bccheck.tsv | cut -f1-2 |
+          while IFS=$'\t' read -r x y; do
+            for op in 1 2 4 5 7 8; do
+              { printf "\\x$(printf %02x $((op - 1)))"; head -c 19 /dev/zero; printf '%s\0%s' "$y" "$x"; } > "fuzz/corpus/decide/s$i"
+              i=$((i + 1))
+            done
+          done
+      - name: Run decide
+        run: |
+          cargo +nightly fuzz run decide fuzz/corpus/decide -- \
+            -max_total_time="$SECONDS_TO_RUN" -max_len=512 -print_final_stats=1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/

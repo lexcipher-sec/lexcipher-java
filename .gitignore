@@ -2,3 +2,7 @@
 /agent/target
 /tests/work
 *.class
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
+/fuzz/Cargo.lock

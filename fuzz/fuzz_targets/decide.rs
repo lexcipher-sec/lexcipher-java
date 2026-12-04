@@ -1,0 +1,53 @@
+//! The decision engine runs inside the JVM on names the application chooses: it must never
+//! panic (a panic at the JNI boundary is caught, but turns every call into a deny).
+//!
+//! Input: op, rule modes for the policy, then `alg \0 detail` and two numbers.
+#![no_main]
+
+use lexcipher_format::builder::PolicyBuilder;
+use lexcipher_format::registry::{self, AlgClass};
+use lexcipher_format::{AlgMode, Backend};
+use lexcipher_jni::decide::{Op, Query, decide};
+use libfuzzer_sys::fuzz_target;
+
+const CLASSES: [AlgClass; 11] = [
+    AlgClass::Digest,
+    AlgClass::Cipher,
+    AlgClass::Mac,
+    AlgClass::Kdf,
+    AlgClass::Rand,
+    AlgClass::Keymgmt,
+    AlgClass::KeyExch,
+    AlgClass::Signature,
+    AlgClass::AsymCipher,
+    AlgClass::Kem,
+    AlgClass::Skeymgmt,
+];
+
+fn mode(b: u8) -> AlgMode {
+    match b % 3 {
+        0 => AlgMode::Allow,
+        1 => AlgMode::Audit,
+        _ => AlgMode::Deny,
+    }
+}
+
+fuzz_target!(|data: &[u8]| {
+    if data.len() < 20 {
+        return;
+    }
+    let (head, rest) = data.split_at(20);
+    let Some(op) = Op::from_i32(i32::from(head[0] % 10) + 1) else { return };
+    let mut b = PolicyBuilder::new("fuzz", 1, Backend::Default).unwrap().default_action(mode(head[1]));
+    for (i, c) in CLASSES.iter().enumerate() {
+        let seed = head[2 + i % 6];
+        for d in registry::in_class(*c) {
+            b = b.alg_idx(*c, d.idx, mode(seed.wrapping_add(d.idx))).unwrap();
+        }
+    }
+    let a = i64::from_le_bytes(head[8..16].try_into().unwrap());
+    let bb = i64::from(i32::from_le_bytes(head[16..20].try_into().unwrap()));
+    let text = String::from_utf8_lossy(rest);
+    let (alg, detail) = text.split_once('\0').unwrap_or((&text, ""));
+    let _ = decide(b.payload(), &Query { op, alg, a, b: bb, detail }).message();
+});
