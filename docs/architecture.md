@@ -73,11 +73,12 @@ every integer is a little-endian `zerocopy` type with alignment 1, every gap is 
 `reserved` field that must be zero, and compile-time assertions pin the size of every struct.
 The bytes that are signed are therefore the bytes that are parsed, on every platform.
 
-**Loading is fail-closed.** A policy is rejected when it is not root-owned, is a symlink, has
-a bad magic or length, has non-zero reserved bytes, is signed by a key that is not one of the
-trust anchors compiled into the binary, or is outside its validity window. Rollback is
-stopped at installation: `lexcipherctl apply` refuses a policy whose epoch is lower than the
-installed one.
+**Loading is fail-closed.** A policy is rejected when it is not root-owned, is a symlink, is
+group- or world-writable, has a bad magic or length, has non-zero reserved bytes, is signed by
+a key that is not one of the trust anchors compiled into the binary, or is outside its validity
+window. Rollback is stopped at installation: `lexcipherctl apply` refuses a policy whose epoch
+is lower than the installed one. See [docs/kubernetes.md](kubernetes.md) for Kubernetes and
+OpenShift mounting patterns.
 
 ### 2.3 Evaluation
 
