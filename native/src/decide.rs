@@ -114,7 +114,8 @@ pub struct Decision {
     /// `table` or the rule name (`rsa.keygen`, `hmac`, ...).
     pub rule: &'static str,
     pub violation: Option<Violation>,
-    /// Additional components of a compound name that reached the same worst [`Mode`].
+    /// The other non-allow parts of a compound name, strictest first. Each keeps its own
+    /// [`Mode`]: a denied name can carry parts that are only audited.
     pub also: Vec<Decision>,
 }
 
@@ -149,7 +150,8 @@ impl Decision {
         }
     }
 
-    /// Text for the exception / log line (all worst-severity components joined by `; `).
+    /// Text for the exception / log line: every non-allow part of a compound name, strictest
+    /// first, joined by `; `.
     pub fn message(&self) -> String {
         if self.also.is_empty() {
             return self.single_message();
@@ -198,7 +200,11 @@ fn worst(ds: impl IntoIterator<Item = Decision>) -> Decision {
     if max_rank == 0 {
         return Decision::allow();
     }
-    let mut iter = flat.into_iter().filter(|d| rank(d.mode) == max_rank);
+    // The first part at the highest severity decides; every other non-allow part is kept
+    // (strictest first), so a denied name also reports what is only audited in it.
+    flat.retain(|d| rank(d.mode) > 0);
+    flat.sort_by_key(|d| std::cmp::Reverse(rank(d.mode))); // stable: keeps part order
+    let mut iter = flat.into_iter();
     let mut out = iter.next().unwrap_or_else(Decision::allow);
     for d in iter {
         if !same_reason(&out, &d) && !out.also.iter().any(|x| same_reason(x, &d)) {

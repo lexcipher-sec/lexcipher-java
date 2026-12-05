@@ -710,7 +710,7 @@ fn compound_decision_reports_all_denied_parts() {
         "MD5 denied by policy (table); DES/CBC denied by policy (table); PBKDF1 denied by policy (table)"
     );
 
-    // Lower-severity Audit parts are not mixed into a Deny decision.
+    // A part that is only audited is reported with the denied one, after it, as audited.
     let mixed = base_policy()
         .alg(AlgClass::Digest, "MD5", AlgMode::Audit)
         .unwrap()
@@ -727,8 +727,14 @@ fn compound_decision_reports_all_denied_parts() {
         },
     );
     assert_eq!(d.mode, Mode::Deny);
-    assert!(d.also.is_empty());
-    assert_eq!(d.message(), "DES/CBC denied by policy (table)");
+    assert_eq!(d.alg, "DES/CBC");
+    assert_eq!(d.also.len(), 1);
+    assert_eq!(d.also[0].alg, "MD5");
+    assert_eq!(d.also[0].mode, Mode::Audit);
+    assert_eq!(
+        d.message(),
+        "DES/CBC denied by policy (table); MD5 audited (table)"
+    );
 }
 
 #[test]

@@ -67,7 +67,10 @@ How algorithms and keys are filtered, in OpenSSL and in Java, is explained in
    ```
 
 A denied call fails with the exception the API declares (`NoSuchAlgorithmException`,
-`InvalidKeyException`, ...) and the message `lexcipher: <what> denied by policy (<rule>)`.
+`InvalidKeyException`, ...) and the message `lexcipher: <what> denied by policy (<rule>)`. For a
+compound name every part that is not plainly allowed is listed, denied parts first: with DES
+denied and MD5 audited, `PBEWithMD5AndDES` gives
+`DES/CBC denied by policy (table); MD5 audited (table)`.
 Audit events go to `lexcipher-auditd` (`/run/lexcipher/audit.sock`).
 
 | Option | Default | |

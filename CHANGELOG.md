@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- A compound name that is denied now also reports its parts that are only audited (after the
+  denied ones, as `audited`), in the exception message and as audit events. The decision is
+  unchanged (#16).
+
 ### Added
 
 - Alpine (musl): `liblexcipher_jni.so` is built for musl on amd64 and arm64 and shipped as an

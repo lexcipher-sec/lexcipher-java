@@ -140,6 +140,18 @@ public class Suite {
         t("KeyAgreement DH", strict(D), () -> KeyAgreement.getInstance("DH"));
         t("SecretKeyFactory PBKDF2WithHmacSHA256, 600000 iterations", OK, () -> SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(new PBEKeySpec("p".toCharArray(), new byte[16], 600000, 256)));
         t("SecretKeyFactory PBKDF2WithHmacSHA256, 1 iteration", strict(D), () -> SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(new PBEKeySpec("p".toCharArray(), new byte[16], 1, 256)));
+        // Strict: DESede denied, SHA-1 only audited. The refusal must name both parts.
+        t("PBEWithSHA1AndDESede: denial also reports the audited SHA-1", OK, () -> {
+            try {
+                SecretKeyFactory.getInstance("PBEWithSHA1AndDESede");
+            } catch (NoSuchAlgorithmException e) {
+                String m = String.valueOf(e.getMessage());
+                if (m.contains("denied") && m.contains("audited")) return m;
+                throw new IllegalStateException("message: " + m);
+            }
+            if (!mode.equals("audit")) throw new IllegalStateException("not refused");
+            return "allowed under audit";
+        });
         t("SecretKeyFactory PBEWithMD5AndDES", strict(D), () -> SecretKeyFactory.getInstance("PBEWithMD5AndDES").generateSecret(new PBEKeySpec("p".toCharArray(), new byte[8], 1000)));
         t("KeyGenerator DES", strict(D), () -> KeyGenerator.getInstance("DES").generateKey());
         t("Cipher RSA/ECB/PKCS1Padding, RSA-1024 public key", strict(D), () -> { Cipher c = Cipher.getInstance("RSA/ECB/PKCS1Padding"); c.init(Cipher.ENCRYPT_MODE, rsa1024().getPublic()); return c.doFinal(new byte[1]); });
