@@ -12,6 +12,7 @@ W=target/k8s
 CLUSTER=${CLUSTER:-lexcipher-k8s}
 NODE_IMAGE=${NODE_IMAGE:?kindest/node image}
 IMG=localhost/lexcipher-k8s-test:1
+IMG_POLICY=localhost/lexcipher-policy-artifact:1
 IMG_BAKED=localhost/lexcipher-k8s-test-baked:1
 rm -rf "$W" && mkdir -p "$W/ctx"
 
@@ -31,11 +32,25 @@ docker build -q -t "$IMG" "$W/ctx" >/dev/null
 printf 'FROM %s\nUSER 0\nCOPY --chown=0:0 --chmod=0644 policy.bin /etc/lexcipher/policy.bin\nUSER 1001\n' "$IMG" \
   > "$W/ctx/Dockerfile.baked"
 docker build -q -t "$IMG_BAKED" -f "$W/ctx/Dockerfile.baked" "$W/ctx" >/dev/null
+# An OCI image that holds only the policy, for an `image` volume.
+printf 'FROM scratch\nCOPY --chown=0:0 --chmod=0644 policy.bin /policy.bin\n' > "$W/ctx/Dockerfile.artifact"
+docker build -q -t "$IMG_POLICY" -f "$W/ctx/Dockerfile.artifact" "$W/ctx" >/dev/null
 
 # --- cluster --------------------------------------------------------------------------------
-kind create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --wait 120s
+cat > "$W/kind.yaml" <<'KIND'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+featureGates: { ImageVolume: true }
+KIND
+kind create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --config "$W/kind.yaml" --wait 120s
 trap 'kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true' EXIT
-kind load docker-image --name "$CLUSTER" "$IMG" "$IMG_BAKED"
+kind load docker-image --name "$CLUSTER" "$IMG" "$IMG_BAKED" "$IMG_POLICY"
+# hostPath sources on the node: as `lexcipherctl apply` installs it (root, 0644), and owned by 1001.
+NODE=$CLUSTER-control-plane
+docker exec "$NODE" mkdir -p /srv/lexcipher/root /srv/lexcipher/user
+docker cp "$W/ctx/policy.bin" "$NODE:/srv/lexcipher/root/policy.bin"
+docker cp "$W/ctx/policy.bin" "$NODE:/srv/lexcipher/user/policy.bin"
+docker exec "$NODE" sh -c 'chown 0:0 /srv/lexcipher/root/policy.bin && chmod 0644 /srv/lexcipher/root/policy.bin && chown 1001:1001 /srv/lexcipher/user/policy.bin && chmod 0644 /srv/lexcipher/user/policy.bin'
 kubectl create configmap lexcipher-policy --from-file=policy.bin="$W/policy.bin"
 kubectl create secret generic lexcipher-policy --from-file=policy.bin="$W/policy.bin"
 
@@ -44,14 +59,15 @@ kubectl create secret generic lexcipher-policy --from-file=policy.bin="$W/policy
 STATUS='["java", "-Dlexcipher.native=/opt/lexcipher/liblexcipher_jni.so", "-jar", "/opt/lexcipher/lexcipher-agent.jar", "status"]'
 
 # pod <name> <image> <extra pod-spec YAML (indented 2)> <extra container YAML (indented 6)> [extra securityContext fields]
+# RUN_AS=<uid> pod ... runs the Pod as another UID (default 1001).
 pod() {
-  cat <<YAML | kubectl apply -f - >/dev/null
+  cat <<YAML | kubectl apply -f - >/dev/null || echo "  !!  $1: rejected by the API server"
 apiVersion: v1
 kind: Pod
 metadata: { name: $1 }
 spec:
   restartPolicy: Never
-  securityContext: { runAsNonRoot: true, runAsUser: 1001, ${5:-} seccompProfile: { type: RuntimeDefault } }
+  securityContext: { runAsNonRoot: true, runAsUser: ${RUN_AS:-1001}, ${5:-} seccompProfile: { type: RuntimeDefault } }
 $3
   containers:
     - name: app
@@ -109,6 +125,25 @@ pod emptydir-nonroot-copy "$IMG" "  volumes: [{ name: p, emptyDir: {} }, { name:
 pod configmap-subpath-0666 "$IMG" "  volumes: [{ name: p, configMap: { name: lexcipher-policy, defaultMode: 0666 } }]" \
   "      volumeMounts: [{ name: p, mountPath: /etc/lexcipher/policy.bin, subPath: policy.bin, readOnly: true }]"
 
+# 7. hostPath, root-owned 0644 on the node (last resort, see the docs).
+pod hostpath-root "$IMG" "  volumes: [{ name: p, hostPath: { path: /srv/lexcipher/root/policy.bin, type: File } }]" \
+  "      volumeMounts: [{ name: p, mountPath: /etc/lexcipher/policy.bin, readOnly: true }]"
+# 8. hostPath, but the node file is owned by a non-root user.
+pod hostpath-nonroot-owner "$IMG" "  volumes: [{ name: p, hostPath: { path: /srv/lexcipher/user/policy.bin, type: File } }]" \
+  "      volumeMounts: [{ name: p, mountPath: /etc/lexcipher/policy.bin, readOnly: true }]"
+# 9. OpenShift restricted-v2 style: arbitrary UID, group 0.
+RUN_AS=1000680000 pod arbitrary-uid-gid0 "$IMG" "  volumes: [{ name: p, secret: { secretName: lexcipher-policy, defaultMode: 0444 } }]" \
+  "      volumeMounts: [{ name: p, mountPath: /etc/lexcipher/policy.bin, subPath: policy.bin, readOnly: true }]" \
+  "runAsGroup: 0, fsGroup: 1000680000,"
+# 10. `image` volume: an OCI image that holds only the policy.
+pod image-volume "$IMG" "  volumes: [{ name: p, image: { reference: $IMG_POLICY, pullPolicy: Never } }]" \
+  "      volumeMounts: [{ name: p, mountPath: /etc/lexcipher/policy.bin, subPath: policy.bin, readOnly: true }]"
+# 11-12. User namespaces (hostUsers: false): which owner does the loader see?
+pod userns-baked "$IMG_BAKED" "  hostUsers: false" ""
+pod userns-secret-subpath "$IMG" "  hostUsers: false
+  volumes: [{ name: p, secret: { secretName: lexcipher-policy, defaultMode: 0444 } }]" \
+  "      volumeMounts: [{ name: p, mountPath: /etc/lexcipher/policy.bin, subPath: policy.bin, readOnly: true }]"
+
 echo "== kind $(kubectl version -o json | python3 -c 'import sys,json;print(json.load(sys.stdin)["serverVersion"]["gitVersion"])'): policy.bin delivery"
 expect baked                   "policy ok profile="
 expect configmap-subpath       "policy ok profile="
@@ -116,4 +151,10 @@ expect secret-subpath-fsgroup  "policy ok profile="
 expect configmap-directory     "Too many levels of symbolic links"
 expect emptydir-nonroot-copy   "must be owned by root (uid 1001)"
 expect configmap-subpath-0666  "is group/world writable (mode"
+expect hostpath-root           "policy ok profile="
+expect hostpath-nonroot-owner  "must be owned by root (uid 1001)"
+expect arbitrary-uid-gid0      "policy ok profile="
+expect image-volume            "policy ok profile="
+expect userns-baked            "policy ok profile="
+expect userns-secret-subpath   "policy ok profile="
 exit $fail
