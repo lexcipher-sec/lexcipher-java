@@ -49,6 +49,11 @@ checks would turn any compromised non-root process in the Pod into a policy down
 | any volume that leaves the file group-writable (`0660`, `0664`) | — | **no** |
 | Pods with user namespaces (`hostUsers: false`) | — | **no** for files owned by the node's root: they appear as `nobody` (65534) inside the Pod |
 
+CI checks this table on a real cluster (kind): `tests/k8s/run.sh` runs a Pod for the image,
+`ConfigMap` + `subPath`, `Secret` + `subPath` + `fsGroup`, directory-mounted `ConfigMap`,
+non-root `emptyDir` copy and `0666` cases, and checks that each one loads the policy or is refused
+with the message in [§ 8](#8-checking-inside-a-pod).
+
 The policy is read once, when the JVM starts ([why](architecture.md)). Rotating a
 policy therefore always means a rollout, whichever pattern is used.
 

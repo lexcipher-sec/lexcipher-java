@@ -14,6 +14,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `tests/k8s/run.sh` (CI, kind): the ways of delivering `policy.bin` described in
+  `docs/kubernetes.md`, each run as a non-root Pod and checked to load or to be refused with the
+  expected message.
 - Alpine (musl): `liblexcipher_jni.so` is built for musl on amd64 and arm64 and shipped as an
   APK (depends on `libgcc`) and a `linux-musl-<arch>.tar.gz`. CI runs the integration suite on
   Temurin's Alpine images (8 → 26), and the release installs the APK on a clean Alpine (#12).

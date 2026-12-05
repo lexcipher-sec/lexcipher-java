@@ -99,10 +99,42 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: integration-logs, path: target/it/*.txt, if-no-files-found: ignore }
 
+  k8s:
+    name: policy.bin delivery on Kubernetes (kind)
+    runs-on: ubuntu-24.04
+    env:
+      KIND_VERSION: v0.33.0
+      KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+      NODE_IMAGE: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with: { distribution: temurin, java-version: "21" }
+      - name: lexcipherctl (test policies) at the pinned lexcipher-openssl tag
+        run: |
+          tag=$(grep -oP 'lexcipher-openssl", tag = "\K[^"]+' native/Cargo.toml)
+          cargo install --locked --git https://github.com/lexcipher-sec/lexcipher-openssl --tag "$tag" lexcipherctl
+      # Release loader (real owner / mode checks, fixed path), TEST-ONLY anchors. Never shipped.
+      - run: LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex cargo build --release -p lexcipher-jni
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ hashFiles('agent/pom.xml') }}
+          restore-keys: maven-
+      - run: tools/mvn-package.sh
+      - name: kind
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/kind" "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
+          echo "$KIND_SHA256  $RUNNER_TEMP/kind" | sha256sum -c -
+          sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
+          kind version; kubectl version --client
+      - run: tests/k8s/run.sh
+
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint-unit, inventory, upstream, integration]
+    needs: [lint-unit, inventory, upstream, integration, k8s]
     runs-on: ubuntu-24.04
     steps:
       - run: |
