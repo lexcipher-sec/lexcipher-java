@@ -52,7 +52,8 @@ run() { # <image> <java> <policy.bin> <suite mode> [extra java options]
 }
 
 "$ENGINE" run --rm "${USEROPT[@]}" -v "$PWD:/src:z" -v "$PWD/$W:/w:z" docker.io/library/eclipse-temurin:25-jdk \
-  sh -c "rm -rf /w/suite && javac -nowarn --release 8 -cp /w/bcprov.jar -d /w/suite /src/tests/java/Suite.java 2>&1 | grep -v '^warning\|^Note' || true"
+  sh -c "rm -rf /w/suite && javac -nowarn --release 8 -cp /w/bcprov.jar -d /w/suite /src/tests/java/Suite.java 2>&1 | grep -v '^warning\|^Note' || true
+         sh /src/tests/java/pki.sh /w/pki >/dev/null 2>&1 || { echo 'pki.sh failed'; sh -x /src/tests/java/pki.sh /w/pki; exit 1; }"
 
 fail=0
 for v in $VERSIONS; do
@@ -70,6 +71,7 @@ for v in $VERSIONS; do
   n=$(grep -c '"decision":"audit_' "$W/stderr-$v-audit.txt" || true)
   printf '== Temurin %-3s audit events: %s\n' "$v" "$n"
   [ "$n" -ge 10 ] || { echo "too few audit events"; fail=1; }
+  grep -q '"op":"java-x509"' "$W/stderr-$v-audit.txt" || { echo "no java-x509 audit event"; fail=1; }
 done
 # Alpine: a library that cannot load must say why (wrong libc build, missing libgcc).
 if [ "$FLAVOR" = alpine ]; then

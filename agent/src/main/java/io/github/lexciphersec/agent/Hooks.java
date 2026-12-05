@@ -14,7 +14,14 @@ import java.security.ProviderException;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Security;
+import java.security.AlgorithmParameters;
+import java.security.cert.CertPath;
+import java.security.cert.CertPathBuilderException;
+import java.security.cert.CertPathValidatorException;
 import java.security.cert.Certificate;
+import java.security.cert.PKIXCertPathBuilderResult;
+import java.security.cert.X509Certificate;
+import java.security.spec.PSSParameterSpec;
 import java.security.interfaces.ECKey;
 import java.security.interfaces.RSAKey;
 import java.security.interfaces.RSAPrivateCrtKey;
@@ -24,6 +31,7 @@ import java.security.spec.RSAKeyGenParameterSpec;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -44,7 +52,7 @@ public final class Hooks {
 
     // Operation codes: keep in sync with native/src/decide.rs `Op`.
     static final int DIGEST = 1, CIPHER = 2, HMAC = 3, PBKDF2 = 4, JCA = 5, RSA = 6, EC = 7,
-        BC = 8, BC_PRIMITIVE = 9, TLS_PROTOCOL = 10, TLS_CIPHER = 11;
+        BC = 8, BC_PRIMITIVE = 9, TLS_PROTOCOL = 10, TLS_CIPHER = 11, X509 = 12;
 
     /** Set by {@link Installer}: without a policy every decision is deny. */
     static volatile String policyError = "agent not initialised";
@@ -316,7 +324,76 @@ public final class Hooks {
                 + (d == null ? "" : ";md=" + d);
             enforce(RSA, "RSA", bits(((RSAKey) key).getModulus()), rsaExponent(key), detail, INVALID_KEY);
         } else if (key instanceof ECKey) {
-            enforce(EC, curve((ECKey) key), 0, 0, purpose, INVALID_KEY);
+            String d = sigDigest(alg);
+            enforce(EC, curve((ECKey) key), 0, 0, purpose + (d == null ? "" : ";md=" + d), INVALID_KEY);
+        }
+    }
+
+    // ------------------------------------------------------------------ X.509 chains
+
+    static final Denial PATH_INVALID = new Denial() {
+        public Throwable make(String m) {
+            return new CertPathValidatorException(m);
+        }
+    };
+    static final Denial PATH_NOT_BUILT = new Denial() {
+        public Throwable make(String m) {
+            return new CertPathBuilderException(m);
+        }
+    };
+
+    /** {@code CertPathValidator.validate(path, params)} returned: the path was valid. */
+    public static void certPathValidated(Object path) {
+        if (inside() || !(path instanceof CertPath)) return;
+        chain(((CertPath) path).getCertificates(), PATH_INVALID);
+    }
+
+    /** {@code CertPathBuilder.build(params)} returned (it validates without the validator). */
+    public static void certPathBuilt(Object result) {
+        if (inside() || !(result instanceof PKIXCertPathBuilderResult)) return;
+        chain(((PKIXCertPathBuilderResult) result).getCertPath().getCertificates(), PATH_NOT_BUILT);
+    }
+
+    /**
+     * {@code x509.chain_signature}: the signature digest of every certificate of a validated
+     * path. A PKIX path never contains the trust anchor, which is trusted by configuration
+     * (as in lexcipher-guard). Unlike the other hooks this one also applies to JDK-internal
+     * callers: TLS certificate validation is what the rule is for. Without a policy,
+     * JDK-internal validations keep working, as everywhere else in the agent.
+     */
+    static void chain(List<? extends Certificate> certs, Denial denial) {
+        if (policyError != null && jdkInternal()) return;
+        for (int i = certs.size() - 1; i >= 0; i--) { // from the anchor's side down, as OpenSSL
+            Certificate c = certs.get(i);
+            if (!(c instanceof X509Certificate)) continue;
+            X509Certificate x = (X509Certificate) c;
+            String alg = x.getSigAlgName() != null ? x.getSigAlgName() : x.getSigAlgOID();
+            String md = pssDigest(x);
+            String detail = md == null ? "" : "md=" + md;
+            String r = check(X509, alg, i, 0, detail);
+            if (r == null) continue;
+            report(r, X509, alg, i, 0, detail);
+            if (r.charAt(0) == 'D') {
+                throw Hooks.<RuntimeException>sneaky(denial.make("lexcipher: " + r.substring(1)
+                    + " (certificate " + i + " of the path: " + x.getSubjectX500Principal().getName() + ")"));
+            }
+        }
+    }
+
+    /** RSASSA-PSS: the digest is in the parameters (absent: SHA-1, RFC 4055). */
+    private static String pssDigest(X509Certificate x) {
+        if (!"1.2.840.113549.1.1.10".equals(x.getSigAlgOID())) return null;
+        byte[] p = x.getSigAlgParams();
+        if (p == null) return "SHA-1";
+        enter();
+        try {
+            AlgorithmParameters ap = AlgorithmParameters.getInstance("RSASSA-PSS");
+            ap.init(p);
+            return ap.getParameterSpec(PSSParameterSpec.class).getDigestAlgorithm();
+        } catch (Exception e) {
+            return null; // unreadable parameters: no digest, which fails closed
+        } finally {
+            exit();
         }
     }
 

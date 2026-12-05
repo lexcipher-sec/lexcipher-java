@@ -8,12 +8,22 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **Breaking:** reads `policy.bin` format v3 (lexcipher-openssl 0.3.0). Rebuild and re-sign
+  policies with that `lexcipherctl`; this release refuses format v2.
 - A compound name that is denied now also reports its parts that are only audited (after the
   denied ones, as `audited`), in the exception message and as audit events. The decision is
   unchanged (#16).
 
 ### Added
 
+- `x509.chain_signature`: the digests allowed in the signatures of a validated certificate
+  chain (never the trust anchor; Ed25519 / ML-DSA / SLH-DSA exempt), in `audit` or `enforce`,
+  with the same semantics as lexcipher-openssl. Enforced by hooks on `CertPathValidator` and
+  `CertPathBuilder` (TLS included) and, for TLS, by `jdk.certpath.disabledAlgorithms`
+  entries scoped with `usage TLSServer TLSClient`, so SHA-256 handshake signatures are not
+  affected when SHA-256 is refused in chains (#17).
+- `ec.sign.digests` / `ec.verify.digests`, like the RSA rules.
+- `lexcipher-java check x509 <sigalg> [digest]`.
 - `tests/k8s/run.sh` (CI, kind): the ways of delivering `policy.bin` described in
   `docs/kubernetes.md`, each run as a non-root Pod and checked to load or to be refused with the
   expected message.

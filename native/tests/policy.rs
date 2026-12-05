@@ -136,3 +136,50 @@ fn layer1_only_carries_what_the_jdk_can_enforce() {
         "{off}"
     );
 }
+
+#[test]
+fn layer1_chain_signature_is_scoped_to_tls_certificate_paths() {
+    let mut allowed = AlgSet::EMPTY;
+    for n in ["SHA2-384", "SHA2-512"] {
+        allowed.insert(registry::lookup(AlgClass::Digest, n).unwrap().idx);
+    }
+    let out = layer1::render(builder().x509_chain(allowed, RuleMode::Enforce).payload());
+    let certpath = out
+        .lines()
+        .find(|l| l.starts_with("S jdk.certpath.disabledAlgorithms "))
+        .unwrap_or_else(|| panic!("no certpath line in\n{out}"))
+        .to_owned();
+    // Every digest outside the set, but only for TLS certificate paths.
+    for t in [
+        "SHA256 usage TLSServer TLSClient",
+        "SHA3-256 usage TLSServer TLSClient",
+    ] {
+        assert!(certpath.contains(t), "{certpath}");
+    }
+    for t in ["SHA384", "SHA512 "] {
+        assert!(!certpath.contains(t), "{certpath}");
+    }
+    // A bare SHA256 would also remove SHA-256 handshake signatures (JSSE checks signature
+    // schemes against the certpath list); MD5 is denied everywhere by the table already.
+    assert!(
+        !certpath.split(',').any(|e| e.trim() == "SHA256"),
+        "{certpath}"
+    );
+    // Denied everywhere by the tables (default deny): kept bare, not repeated with `usage`.
+    for t in ["MD5", "SHA1"] {
+        assert!(certpath.split(',').any(|e| e.trim() == t), "{certpath}");
+        assert!(!certpath.contains(&format!("{t} usage")), "{certpath}");
+    }
+    // Handshake rules are untouched.
+    assert!(
+        out.lines()
+            .all(|l| !l.starts_with("S jdk.tls.disabledAlgorithms") || !l.contains("SHA256")),
+        "{out}"
+    );
+
+    // audit / off: the JDK cannot audit, so nothing is written (the hooks report).
+    for m in [RuleMode::Audit, RuleMode::Off] {
+        let o = layer1::render(builder().x509_chain(allowed, m).payload());
+        assert!(!o.contains("usage TLSServer"), "{o}");
+    }
+}

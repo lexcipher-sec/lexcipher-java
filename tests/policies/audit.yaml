@@ -24,6 +24,11 @@ tls:
      rsa_pss_rsae_sha384, rsa_pss_rsae_sha256, rsa_pss_rsae_sha512,
      rsa_pkcs1_sha256, rsa_pkcs1_sha384, mldsa65, mldsa87]
 
+x509:
+  # Certificates of a validated chain (never the trust anchor) must be signed with SHA-384 or
+  # SHA-512. SHA-256 stays allowed everywhere else, handshake signatures included.
+  chain_signature: { digests: [SHA2-384, SHA2-512], mode: audit }
+
 crypto:
   algorithms:
     digests:
@@ -57,7 +62,8 @@ crypto:
     asym_cipher: { min_bits: 3072, paddings: [oaep], mode: audit }
   ec:
     keygen:  { curves: [P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1], mode: audit }
-    sign:    { curves: [P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1], mode: audit }
+    sign:    { curves: [P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1],
+               digests: [SHA2-256, SHA2-384, SHA2-512, 'SHA3-*'], mode: audit }
     verify:  { curves: [P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1], mode: audit }
     keyexch: { curves: [P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1], mode: audit }
   pbkdf2: { min_iterations: 10000, min_salt_len: 16, digests: [SHA2-256, SHA2-384, SHA2-512],
