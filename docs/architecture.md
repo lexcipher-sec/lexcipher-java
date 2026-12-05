@@ -215,9 +215,10 @@ Three rules keep the mapping safe:
 1. **Every part can deny (and every failing part is reported).** A name is allowed only if
    *all* its parts are allowed. `native/tests/composition.rs` checks this for every row above:
    with every registry entry allowed except one part, the name must come out denied. When
-   several parts reach the strictest verdict (e.g. `MD5`, `DES-CBC` and `PBKDF1` in
+   several parts are not plainly allowed (e.g. `MD5`, `DES-CBC` and `PBKDF1` in
    `PBEWithMD5AndDES`), all of them are included in the exception message and emitted as audit
-   events so remediation does not require one round-trip per component. Composite post-quantum
+   events, denied parts first and audited parts after them, so remediation does not require one
+   round-trip per component. The strictest part still decides. Composite post-quantum
    names that have no single entry in the OpenSSL registry (such as `MLDSA65-ECDSA-P256-SHA512`)
    follow this same rule; single-entry hybrids in the registry (`X25519MLKEM768`,
    `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) are decided directly by that entry.
