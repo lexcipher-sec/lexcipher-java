@@ -7,7 +7,7 @@
 use lexcipher_format::builder::PolicyBuilder;
 use lexcipher_format::registry::{self, AlgClass};
 use lexcipher_format::{AlgMode, Backend};
-use lexcipher_jni::decide::{Op, Query, decide};
+use lexcipher_jni::decide::{Mode, Op, Query, decide};
 use libfuzzer_sys::fuzz_target;
 
 const CLASSES: [AlgClass; 11] = [
@@ -49,5 +49,22 @@ fuzz_target!(|data: &[u8]| {
     let bb = i64::from(i32::from_le_bytes(head[16..20].try_into().unwrap()));
     let text = String::from_utf8_lossy(rest);
     let (alg, detail) = text.split_once('\0').unwrap_or((&text, ""));
-    let _ = decide(b.payload(), &Query { op, alg, a, b: bb, detail }).message();
+    let d = decide(b.payload(), &Query { op, alg, a, b: bb, detail });
+    let _ = d.message();
+    // The strictest part decides; the other parts are never allow, never stricter, never nested.
+    let rank = |m: Mode| match m {
+        Mode::Allow => 0,
+        Mode::Audit => 1,
+        Mode::Deny => 2,
+    };
+    if d.mode == Mode::Allow {
+        assert!(d.also.is_empty());
+    }
+    let mut prev = rank(d.mode);
+    for x in &d.also {
+        assert!(x.mode != Mode::Allow);
+        assert!(rank(x.mode) <= prev, "parts are strictest first");
+        assert!(x.also.is_empty());
+        prev = rank(x.mode);
+    }
 });
