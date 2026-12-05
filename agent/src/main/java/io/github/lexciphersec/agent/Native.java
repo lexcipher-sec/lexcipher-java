@@ -44,8 +44,27 @@ public final class Native {
             System.load(p);
             return null;
         } catch (Throwable t) {
-            return p + ": " + t;
+            return p + ": " + t + hint(String.valueOf(t.getMessage()));
         }
+    }
+
+    /** The usual reason a library is present but does not load: built for the other libc. */
+    static String hint(String error) {
+        boolean musl = false;
+        File[] lib = new File("/lib").listFiles();
+        if (lib != null) {
+            for (File f : lib) musl |= f.getName().startsWith("ld-musl-");
+        }
+        if (musl && error.contains("libgcc_s")) {
+            return " (install Alpine's libgcc package: apk add libgcc)";
+        }
+        if (musl) {
+            return " (this system uses musl libc: install the lexcipher-java apk or the linux-musl tarball, not the glibc build)";
+        }
+        if (error.contains("GLIBC_")) {
+            return " (this library needs glibc 2.34 or later: EL9, Debian 12, Ubuntu 22.04 or newer)";
+        }
+        return "";
     }
 
     /** Loads and verifies the policy (once per process). {@code null} = ok, else the reason. */

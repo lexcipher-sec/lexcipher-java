@@ -117,10 +117,73 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  native-musl:
+    name: native + apk (Alpine / musl, ${{ matrix.arch }})
+    needs: [version, jar]
+    runs-on: ${{ matrix.runner }}
+    # Built in an Alpine container by tools/build-musl.sh (JavaScript actions cannot run in Alpine
+    # job containers).
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04, na: x86_64, nfpm_sum: 2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7 }
+          - { arch: arm64, runner: ubuntu-24.04-arm, na: arm64, nfpm_sum: d4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c }
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Dry run (PR) - TEST anchor, nothing is published
+        if: github.event_name == 'pull_request'
+        run: echo "LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex" >> "$GITHUB_ENV"
+      - name: Production trust anchor
+        if: github.event_name != 'pull_request'
+        env:
+          ANCHORS: ${{ vars.LEXCIPHER_RELEASE_ANCHORS }}
+        run: |
+          [ -n "$ANCHORS" ] || { echo "::error::LEXCIPHER_RELEASE_ANCHORS is not set"; exit 1; }
+          printf '%s\n' "$ANCHORS" > "$RUNNER_TEMP/anchors.hex"
+          echo "LEXCIPHER_TRUST_ANCHORS=$RUNNER_TEMP/anchors.hex" >> "$GITHUB_ENV"
+      - run: ENGINE=docker tools/build-musl.sh --release --locked
+      - name: Release artifact check (no test hooks, no TEST-ONLY anchor)
+        if: github.event_name != 'pull_request'
+        run: tools/check-release-so.sh target/musl/release/liblexcipher_jni.so
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: jar, path: jar }
+      - name: Package
+        run: |
+          f="nfpm_${NFPM_VERSION}_Linux_${{ matrix.na }}.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$f" "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/$f"
+          echo "${{ matrix.nfpm_sum }}  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" nfpm
+          export SO="$PWD/target/musl/release/liblexcipher_jni.so" JAR="$PWD/jar/lexcipher-agent.jar"
+          mkdir -p dist
+          envsubst '$VERSION $ARCH $SO $JAR' < packaging/nfpm.yaml > "$RUNNER_TEMP/nfpm.yaml"
+          "$RUNNER_TEMP/nfpm" package -f "$RUNNER_TEMP/nfpm.yaml" -p apk -t dist/
+          t="lexcipher-java-${VERSION}-linux-musl-${ARCH}"
+          mkdir -p "$RUNNER_TEMP/$t"
+          cp "$SO" "$JAR" README.md LICENSE "$RUNNER_TEMP/$t/"
+          tar -czf "dist/$t.tar.gz" -C "$RUNNER_TEMP" "$t"
+          ls -la dist
+      - name: Install the apk on a clean Alpine
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" docker.io/library/alpine:3.22 sh -euc '
+            apk add -q --allow-untrusted /dist/*.apk openjdk21-jre-headless
+            test -f /usr/lib/lexcipher/liblexcipher_jni.so
+            lexcipher-java version
+            # No policy installed: the library loads and reports it (exit 1), it does not crash.
+            out=$(lexcipher-java status || true); echo "$out"; echo "$out" | grep -q "no valid policy"'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist-musl-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+
   publish:
     name: GitHub Release
     if: github.event_name != 'pull_request'
-    needs: [native, jar]
+    needs: [native, native-musl, jar]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -150,6 +213,8 @@ jobs:
           |---|---|
           | EL9 / EL10 | \`dnf install ./lexcipher-java-${v}-1.<x86_64\|aarch64>.rpm\` |
           | Debian 12+ / Ubuntu 22.04+ | \`apt install ./lexcipher-java_${v}_<amd64\|arm64>.deb\` |
+          | Alpine (musl) | \`apk add --allow-untrusted ./lexcipher-java-*-<x86_64\|aarch64>.apk\` (pulls in \`libgcc\`) |
+          | Containers, other systems | \`linux-<arch>.tar.gz\` (glibc 2.34+) or \`linux-musl-<arch>.tar.gz\`: put the files in \`/usr/lib/lexcipher/\` and \`/usr/share/lexcipher/\`, or point \`-Dlexcipher.native\` at the library |
 
           Then start the JVM with \`-javaagent:/usr/share/lexcipher/lexcipher-agent.jar\` (for
           example in \`JAVA_TOOL_OPTIONS\`) and check with \`lexcipher-java status\`. Roll out with

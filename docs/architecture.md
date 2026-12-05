@@ -6,7 +6,7 @@ parameters an application may use, first for OpenSSL ([lexcipher-openssl]) and t
 the decision is taken differs.
 
 > **Status.** Pre-release. The decision engine, the JNI library, the agent and the packages
-> are in this repository; CI runs the agent on Temurin 8, 11, 17, 21, 25 and 26 and inside
+> are in this repository; CI runs the agent on Temurin 8, 11, 17, 21, 25 and 26 (glibc and Alpine images) and inside
 > Keycloak on every change ([§ 6](#6-what-the-tests-show)).
 
 <p align="center">
@@ -291,7 +291,7 @@ the picture is clean.
 | **Inventory** (`tests/inventory/`, `tools/inventory/run.sh`) | Every service name of Temurin 8, 11, 17, 21, 25 and 26 and of Bouncy Castle 1.87 (≈ 1,900 JCA names, 162 BC primitives, 178 BC constraint reports) is listed. CI regenerates it weekly and fails when a JDK or BC release adds a name. |
 | **Coverage test** (`native/tests/coverage.rs`) | Every inventoried name maps to the registry, or matches a family in `tests/inventory/unmapped.txt` with a written reason (algorithms OpenSSL does not have). A pattern that no longer matches anything also fails. |
 | **Composition test** (`native/tests/composition.rs`) | Every part of a name can deny it on its own; names with unknown parts are denied under a deny-by-default policy. |
-| **Integration** (`tests/java/run.sh`, `tests/keycloak/run.sh`) | The agent on Temurin 8 → 26 under four policies (strict, strict without RSA upgrade, audit, invalid signature), 66 cases each including the bypass routes; Keycloak under the audit policy. |
+| **Integration** (`tests/java/run.sh`, `tests/keycloak/run.sh`) | The agent on Temurin 8 → 26, glibc and Alpine (musl) images, under four policies (strict, strict without RSA upgrade, audit, invalid signature), 66 cases each including the bypass routes; Keycloak under the audit policy. |
 | **Policy authentication** (`native/tests/policy.rs`) | Only files signed by a compiled-in anchor load; tampered, expired, unsigned and wrong-key files do not. |
 | **Fuzzing** (`fuzz/`, weekly + on change) | Any name, any numbers, any policy shape: the engine never panics (it runs inside the JVM). |
 | **Upstream drift** (CI) | The vendored loader and audit modules are byte-identical to the pinned lexcipher-openssl tag. |

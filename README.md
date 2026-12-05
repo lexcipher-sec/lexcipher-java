@@ -46,9 +46,10 @@ How algorithms and keys are filtered, in OpenSSL and in Java, is explained in
 
 1. Install [lexcipher-openssl](https://github.com/lexcipher-sec/lexcipher-openssl) to write
    and sign the policy (`lexcipherctl build` / `apply` → `/etc/lexcipher/policy.bin`).
-2. Install the `lexcipher-java` RPM or DEB from the
+2. Install the `lexcipher-java` RPM, DEB or APK (Alpine) from the
    [releases](https://github.com/lexcipher-sec/lexcipher-java/releases): the agent jar
    (`/usr/share/lexcipher/lexcipher-agent.jar`), `liblexcipher_jni.so` and `lexcipher-java`.
+   See [Containers](#containers) for images without a package manager.
 3. Start the JVM with the agent, for one application or for all of them:
 
    ```sh
@@ -99,6 +100,24 @@ that nobody has reviewed. The agent itself runs in CI on Temurin 8, 11, 17, 21, 
 under four policies, including a bypass suite ([`tests/java/`](tests/java)), and inside
 Keycloak ([`tests/keycloak/`](tests/keycloak)).
 
+### Containers
+
+The native library must match the image's C library and CPU:
+
+| Image | Use |
+|---|---|
+| EL9+, Debian 12+, Ubuntu 22.04+ (glibc 2.34+) | RPM / DEB, or `lexcipher-java-<version>-linux-<amd64\|arm64>.tar.gz` |
+| Alpine (`eclipse-temurin:*-alpine`, musl) | APK (depends on `libgcc`), or `lexcipher-java-<version>-linux-musl-<amd64\|arm64>.tar.gz` plus `apk add libgcc` |
+| Distroless / no package manager | copy the tarball's `liblexcipher_jni.so` and `lexcipher-agent.jar` into the image |
+
+The agent looks for the library in `/usr/lib64/lexcipher/` and `/usr/lib/lexcipher/`, or
+where `-Dlexcipher.native=/path/liblexcipher_jni.so` says. It never extracts native code at
+run time, so read-only root file systems and `noexec` `/tmp` work. For Kubernetes, put the
+two files in an image or a volume (for example copied by an init container) and point
+`-javaagent` and `-Dlexcipher.native` at them. If the library cannot load (wrong libc build,
+missing `libgcc`), application crypto is refused and the start-up message says what to
+install.
+
 ## Building and testing
 
 ```sh
@@ -107,6 +126,7 @@ cargo test --workspace
 cargo build --features dev -p lexcipher-jni          # test policy path, audit on stderr
 mvn -f agent/pom.xml package                         # agent/target/lexcipher-agent.jar
 tests/java/run.sh             # needs podman or docker, and lexcipherctl on PATH
+tools/build-musl.sh --features dev && FLAVOR=alpine tests/java/run.sh   # Alpine (musl)
 tests/keycloak/run.sh
 tools/inventory/run.sh        # regenerates tests/inventory
 ```
