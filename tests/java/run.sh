@@ -74,6 +74,7 @@ done
 # Alpine: a library that cannot load must say why (wrong libc build, missing libgcc).
 if [ "$FLAVOR" = alpine ]; then
   hint() { # <image> <library> <expected text>
+    "$ENGINE" pull -q "$1" >/dev/null 2>&1 || true
     out=$("$ENGINE" run --rm "${USEROPT[@]}" -v "$PWD/$W:/w:z" "$1" \
       java -Dlexcipher.native="/w/$2" -javaagent:/w/lexcipher-agent.jar -version 2>&1 || true)
     if echo "$out" | grep -qF "$3"; then echo "== hint ok: $3"; else echo "== hint missing: $3"; echo "$out" | head -3; fail=1; fi
@@ -83,6 +84,13 @@ if [ "$FLAVOR" = alpine ]; then
     cp target/debug/liblexcipher_jni.so "$W/glibc-liblexcipher_jni.so"
     hint "$(image "$v")" glibc-liblexcipher_jni.so "uses musl libc"
   fi
-  hint "docker.io/library/eclipse-temurin:$v-jdk-alpine" liblexcipher_jni.so "apk add libgcc"
+  # The JRE image has no libgcc (the JDK image does): the musl build cannot load there.
+  bare=docker.io/library/eclipse-temurin:21-jre-alpine
+  "$ENGINE" pull -q "$bare" >/dev/null
+  if "$ENGINE" run --rm "$bare" test -e /usr/lib/libgcc_s.so.1; then
+    echo "== hint skipped: $bare has libgcc"
+  else
+    hint "$bare" liblexcipher_jni.so "apk add libgcc"
+  fi
 fi
 exit $fail
