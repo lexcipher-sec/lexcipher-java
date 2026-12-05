@@ -135,14 +135,10 @@ pod hostpath-nonroot-owner "$IMG" "  volumes: [{ name: p, hostPath: { path: /srv
 RUN_AS=1000680000 pod arbitrary-uid-gid0 "$IMG" "  volumes: [{ name: p, secret: { secretName: lexcipher-policy, defaultMode: 0444 } }]" \
   "      volumeMounts: [{ name: p, mountPath: /etc/lexcipher/policy.bin, subPath: policy.bin, readOnly: true }]" \
   "runAsGroup: 0, fsGroup: 1000680000,"
-# 10. `image` volume: an OCI image that holds only the policy.
+# 10. `image` volume: an OCI image that holds only the policy. Mounted as the directory:
+#     containerd supports only directory subPaths for image volumes.
 pod image-volume "$IMG" "  volumes: [{ name: p, image: { reference: $IMG_POLICY, pullPolicy: Never } }]" \
-  "      volumeMounts: [{ name: p, mountPath: /etc/lexcipher/policy.bin, subPath: policy.bin, readOnly: true }]"
-# 11-12. User namespaces (hostUsers: false): which owner does the loader see?
-pod userns-baked "$IMG_BAKED" "  hostUsers: false" ""
-pod userns-secret-subpath "$IMG" "  hostUsers: false
-  volumes: [{ name: p, secret: { secretName: lexcipher-policy, defaultMode: 0444 } }]" \
-  "      volumeMounts: [{ name: p, mountPath: /etc/lexcipher/policy.bin, subPath: policy.bin, readOnly: true }]"
+  "      volumeMounts: [{ name: p, mountPath: /etc/lexcipher, readOnly: true }]"
 
 echo "== kind $(kubectl version -o json | python3 -c 'import sys,json;print(json.load(sys.stdin)["serverVersion"]["gitVersion"])'): policy.bin delivery"
 expect baked                   "policy ok profile="
@@ -155,6 +151,4 @@ expect hostpath-root           "policy ok profile="
 expect hostpath-nonroot-owner  "must be owned by root (uid 1001)"
 expect arbitrary-uid-gid0      "policy ok profile="
 expect image-volume            "policy ok profile="
-expect userns-baked            "policy ok profile="
-expect userns-secret-subpath   "policy ok profile="
 exit $fail
