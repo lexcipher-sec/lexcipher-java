@@ -52,7 +52,7 @@ run() { # <image> <java> <policy.bin> <suite mode> [extra java options]
 }
 
 "$ENGINE" run --rm "${USEROPT[@]}" -v "$PWD:/src:z" -v "$PWD/$W:/w:z" docker.io/library/eclipse-temurin:25-jdk \
-  sh -c "rm -rf /w/suite && javac -nowarn --release 8 -cp /w/bcprov.jar -d /w/suite /src/tests/java/Suite.java 2>&1 | grep -v '^warning\|^Note' || true
+  sh -c "rm -rf /w/suite && javac -nowarn --release 8 -cp /w/bcprov.jar -d /w/suite /src/tests/java/Suite.java /src/tests/java/DheProbe.java 2>&1 | grep -v '^warning\|^Note' || true
          sh /src/tests/java/pki.sh /w/pki >/dev/null 2>&1 || { echo 'pki.sh failed'; sh -x /src/tests/java/pki.sh /w/pki; exit 1; }"
 
 fail=0
@@ -72,6 +72,18 @@ for v in $VERSIONS; do
   printf '== Temurin %-3s audit events: %s\n' "$v" "$n"
   [ "$n" -ge 10 ] || { echo "too few audit events"; fail=1; }
   grep -q '"op":"java-x509"' "$W/stderr-$v-audit.txt" || { echo "no java-x509 audit event"; fail=1; }
+  # TLS 1.2 key exchange the policy does not allow (strict: no DH) must not be negotiated, even
+  # with the JDK's default client suites and a peer that offers nothing else. Control: ECDHE.
+  if [ "$v" != 8 ]; then
+    for probe in "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 NEGOTIATED" "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384 REFUSED"; do
+      set -- $probe
+      out=$("$ENGINE" run --rm "${USEROPT[@]}" -v "$PWD/$W:/w:z" -w /w -e LEXCIPHER_TEST_POLICY_PATH=/w/strict.bin "$img" \
+        java -Dlexcipher.native=/w/liblexcipher_jni.so -javaagent:/w/lexcipher-agent.jar -Djdk.tls.server.cipherSuites="$1" \
+        -cp /w/suite DheProbe /w/pki/ 2>>"$W/stderr-$v-probe.txt" | head -3)
+      printf '== Temurin %-3s strict, server offers only %s: %s\n' "$v" "$1" "$out"
+      case "$out" in "$2"*) ;; *) echo "   expected $2"; fail=1 ;; esac
+    done
+  fi
 done
 # Alpine: a library that cannot load must say why (wrong libc build, missing libgcc).
 if [ "$FLAVOR" = alpine ]; then

@@ -55,6 +55,15 @@ kt -exportcert -keystore rsa.p12 -alias root -rfc -file rsa-root.pem
 kt -genkeypair -keystore rsa.p12 -alias pss -keyalg EC -groupname secp256r1 -dname CN=pss-leaf -validity 30
 kt -certreq -keystore rsa.p12 -alias pss -file pss-leaf.csr
 kt -gencert -keystore rsa.p12 -alias root -sigalg RSASSA-PSS -infile pss-leaf.csr -outfile pss-leaf.pem -rfc -validity 30
+# RSA server certificate for TLS 1.2 key-exchange probes (DheProbe): rsaleaf.p12 / rsatrust.p12.
+kt -importcert -keystore rsatrust.p12 -alias root -file rsa-root.pem
+kt -genkeypair -keystore rsaleaf.p12 -alias leaf -keyalg RSA -keysize 3072 -dname CN=localhost -validity 30
+kt -certreq -keystore rsaleaf.p12 -alias leaf -file rsaleaf.csr
+kt -gencert -keystore rsa.p12 -alias root -sigalg SHA384withRSA -infile rsaleaf.csr -outfile rsaleaf.pem \
+  -rfc -validity 30 -ext san=dns:localhost,ip:127.0.0.1 -ext eku=serverAuth
+kt -importcert -keystore rsaleaf.p12 -alias root -file rsa-root.pem
+cat rsaleaf.pem rsa-root.pem > rsachain.pem
+kt -importcert -keystore rsaleaf.p12 -alias leaf -file rsachain.pem
 
 kt -genkeypair -keystore ed.p12 -alias root -keyalg Ed25519 -dname CN=lexcipher-test-ed-root -ext bc:c -validity 30
 kt -exportcert -keystore ed.p12 -alias root -rfc -file ed-root.pem
