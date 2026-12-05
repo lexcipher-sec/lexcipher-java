@@ -41,13 +41,20 @@ checks would turn any compromised non-root process in the Pod into a policy down
 |---|---|---|
 | [**In the image**](#3-recommended-in-the-image) (`COPY --chown=0:0 --chmod=0644`) | no: root only at image build | **yes** (recommended) |
 | [**`ConfigMap` / `Secret` with `subPath`**](#4-configmap-or-secret-with-subpath) | no: written by the kubelet | **yes** |
-| [**`image` volume**](#5-other-read-only-sources) (an OCI artifact, newer Kubernetes) | no | **yes** |
+| [**`image` volume**](#5-other-read-only-sources) (an OCI image, newer Kubernetes) | no | **yes**, mounted as the directory |
 | [**CSI volume**](#5-other-read-only-sources) (for example a secrets-store driver) | no | **yes**, if it presents root-owned, read-only files |
 | [**`hostPath`**](#6-hostpath-last-resort) from a node agent | the node agent is | **yes**, where `hostPath` is allowed |
 | `ConfigMap` / `Secret` mounted as a **directory** | no | **no**: the files are symlinks into `..data/` |
 | non-root `initContainer` copying into an `emptyDir` | no | **no**: the copy is owned by that UID |
 | any volume that leaves the file group-writable (`0660`, `0664`) | — | **no** |
-| Pods with user namespaces (`hostUsers: false`) | — | **no** for files owned by the node's root: they appear as `nobody` (65534) inside the Pod |
+| Pods with user namespaces (`hostUsers: false`) | — | **check with `stat`**: with idmapped mounts, root-owned files stay root inside the Pod; without them they appear as `nobody` (65534) and are refused |
+
+CI checks this table on a real cluster (kind): `tests/k8s/run.sh` runs a non-root Pod for the
+image, `ConfigMap` + `subPath`, `Secret` + `subPath` + `fsGroup`, an OpenShift-style arbitrary UID
+with group `0`, an `image` volume, `hostPath` (root-owned and user-owned), directory-mounted
+`ConfigMap`, non-root `emptyDir` copy and `0666` cases. It checks that each one loads the policy
+or is refused with the message in [§ 8](#8-checking-inside-a-pod). User namespaces are not
+covered: kind on the CI runners cannot start such Pods.
 
 The policy is read once, when the JVM starts ([why](architecture.md)). Rotating a
 policy therefore always means a rollout, whichever pattern is used.
@@ -105,9 +112,16 @@ kubectl create secret generic lexcipher-policy --from-file=policy.bin
 
 ## 5. Other read-only sources
 
-- **`image` volumes** mount the contents of an OCI image or artifact read-only. Where your cluster
-  supports them, publish the policy as a small artifact with `policy.bin` owned by root, mode
-  `0644`, and mount it with `subPath: policy.bin`.
+- **`image` volumes** mount the contents of an OCI image read-only. Where your cluster supports
+  them, publish the policy as a small image (`FROM scratch`, `COPY --chown=0:0 --chmod=0644
+  policy.bin /policy.bin`) and mount the volume **as the directory** `/etc/lexcipher`. The files
+  are regular files, not symlinks, so they pass the checks.
+  - A file `subPath` (`subPath: policy.bin`) fails on containerd with `only directory subpath is
+    supported`: Kubernetes defines image volumes as directories only (KEP-4639 leaves single files
+    out of scope). To mount just part of a larger image, put the policy in its own directory
+    (`/lexcipher/policy.bin`) and use `subPath: lexcipher` with `mountPath: /etc/lexcipher`.
+  - Don't work around it with a symlink from `/etc/lexcipher/policy.bin` to the mounted file:
+    `O_NOFOLLOW` refuses it. Copying it with a non-root init container fails the owner check.
 - **CSI volumes** work when the driver presents root-owned files that are not group- or
   world-writable. Check with `stat` (see [§ 8](#8-checking-inside-a-pod)) before relying on one.
 
@@ -166,7 +180,7 @@ java -jar /usr/share/lexcipher/lexcipher-agent.jar status
 |---|---|---|
 | `Too many levels of symbolic links` / `ELOOP` | directory-mounted `ConfigMap` / `Secret` | mount with `subPath` |
 | `must be owned by root (uid 1001)` | copied by a non-root container | put it in the image, or use a `Secret` |
-| `must be owned by root (uid 65534)` | Pod with user namespaces | put it in the image |
+| `must be owned by root (uid 65534)` | Pod with user namespaces, no idmapped mounts | put it in the image |
 | `is group/world writable (mode 660)` | writable volume or `defaultMode` | `defaultMode: 0444` |
 
 ## 9. OpenShift
