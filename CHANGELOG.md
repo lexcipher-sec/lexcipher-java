@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Alpine (musl): `liblexcipher_jni.so` is built for musl on amd64 and arm64 and shipped as an
+  APK (depends on `libgcc`) and a `linux-musl-<arch>.tar.gz`. CI runs the integration suite on
+  Temurin's Alpine images (8 → 26), and the release installs the APK on a clean Alpine (#12).
+- When the library cannot load, the start-up message says why: a glibc build on a musl
+  system, a missing `libgcc` on Alpine, or a glibc older than 2.34.
+- README: which package or tarball to use in containers, distroless images and Kubernetes.
+
 ## [0.1.0-alpha.3] - 2026-12-04
 
 ### Added

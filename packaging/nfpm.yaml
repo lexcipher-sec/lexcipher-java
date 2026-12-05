@@ -1,4 +1,5 @@
-# nfpm: the RPM (EL9 and later) and DEB (Debian 12 / Ubuntu 22.04 and later) packages.
+# nfpm: the RPM (EL9 and later), DEB (Debian 12 / Ubuntu 22.04 and later) and APK (Alpine, with
+# the musl build of the library) packages.
 # Rendered with envsubst before nfpm runs (see .github/workflows/release.yml):
 #   VERSION, ARCH (amd64|arm64), SO (release liblexcipher_jni.so), JAR (lexcipher-agent.jar)
 name: lexcipher-java
@@ -35,3 +36,8 @@ contents:
   - dst: /etc/lexcipher
     type: dir
     file_info: { mode: 0755 }
+
+overrides:
+  apk:
+    # Rust's unwinder in the musl build of liblexcipher_jni.so.
+    depends: [libgcc]

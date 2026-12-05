@@ -65,7 +65,7 @@ jobs:
           done
 
   integration:
-    name: agent on Temurin 8..26 + Keycloak
+    name: agent on Temurin 8..26 (glibc + Alpine) + Keycloak
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -91,6 +91,10 @@ jobs:
       - run: |
           ENGINE=docker LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex tools/build-el9.sh --features dev
           ENGINE=docker LIB=target/el9/debug/liblexcipher_jni.so tests/keycloak/run.sh
+      # Alpine (musl): the musl build of the library on Temurin's Alpine images.
+      - run: |
+          ENGINE=docker LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex tools/build-musl.sh --features dev
+          ENGINE=docker FLAVOR=alpine tests/java/run.sh
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: integration-logs, path: target/it/*.txt, if-no-files-found: ignore }
