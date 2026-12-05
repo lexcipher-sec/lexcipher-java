@@ -138,6 +138,14 @@ public class Suite {
         return l.get(0).getSigAlgName();
     }
 
+    /** The digest in a certificate's RSASSA-PSS parameters, read without the agent's help. */
+    static String pssDigest(String f) throws Exception {
+        byte[] p = pem(f).getSigAlgParams();
+        java.security.AlgorithmParameters ap = java.security.AlgorithmParameters.getInstance("RSASSA-PSS");
+        ap.init(p);
+        return ap.getParameterSpec(java.security.spec.PSSParameterSpec.class).getDigestAlgorithm();
+    }
+
     /**
      * Strict: {@code f} must be refused by the chain rule with a message containing {@code text}
      * (which certificate, which digest). Otherwise it must succeed; with no valid policy the
@@ -370,8 +378,14 @@ public class Suite {
         t("CertPathBuilder: SHA-256 intermediate, SHA-384 leaf", OK,
             () -> chainRefused("certificate 1 of the path", () -> chainPath("root.pem", true, "leaf-inter256.pem", "inter256.pem")));
         if (javaFeature() >= 11) { // RSASSA-PSS certificates: Java 11+
-            t("CertPathValidator: RSASSA-PSS leaf, SHA-256 in the parameters", OK,
-                () -> chainRefused("SHA2-256", () -> path("pss-leaf.pem", "rsa-root.pem", false)));
+            // The digest is only in the PSS parameters, and keytool picks it from the key size. A
+            // PSS signature whose digest is not read fails closed, so either outcome shows it was:
+            // allowed (SHA-384 / SHA-512) or refused naming the digest.
+            String pss = pssDigest("pss-leaf.pem");
+            boolean pssOk = pss.equals("SHA-384") || pss.equals("SHA-512");
+            t("CertPathValidator: RSASSA-PSS leaf, " + pss + " in the parameters", OK, pssOk
+                ? () -> path("pss-leaf.pem", "rsa-root.pem", false)
+                : () -> chainRefused(pss.replace("SHA-", "SHA2-"), () -> path("pss-leaf.pem", "rsa-root.pem", false)));
         }
         if (javaFeature() >= 15) {
             t("CertPathValidator: Ed25519 chain (no digest: exempt)", OK, () -> path("ed-leaf.pem", "ed-root.pem", false));

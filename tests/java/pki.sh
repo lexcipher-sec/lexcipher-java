@@ -12,7 +12,7 @@
 #   inter256.pem (signed SHA-256 by the anchor) + leaf-inter256.pem   refused at the intermediate
 #   inter384.pem (signed SHA-384 by the anchor) + leaf-inter384.pem   allowed
 # RSASSA-PSS: pss-leaf.pem, signed by rsa-root.pem (RSA 3072) with keytool's default PSS
-# parameters for that key size (SHA-256), so the digest is only in the parameters.
+# parameters for that key size, so the digest is only in the parameters.
 # An Ed25519 anchor and leaf (no digest: exempt from the rule): ed-root.pem / ed-leaf.pem.
 # trust.p12 holds the P-256 anchor. Every store uses the password "changeit".
 set -eu
