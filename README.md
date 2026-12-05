@@ -114,7 +114,9 @@ The agent looks for the library in `/usr/lib64/lexcipher/` and `/usr/lib/lexciph
 where `-Dlexcipher.native=/path/liblexcipher_jni.so` says. It never extracts native code at
 run time, so read-only root file systems and `noexec` `/tmp` work. For Kubernetes, put the
 two files in an image or a volume (for example copied by an init container) and point
-`-javaagent` and `-Dlexcipher.native` at them. If the library cannot load (wrong libc build,
+`-javaagent` and `-Dlexcipher.native` at them; see [docs/kubernetes.md](docs/kubernetes.md) for
+mounting `/etc/lexcipher/policy.bin` cleanly under the loader's root-owner, non-writable and
+`O_NOFOLLOW` checks. If the library cannot load (wrong libc build,
 missing `libgcc`), application crypto is refused and the start-up message says what to
 install.
 
