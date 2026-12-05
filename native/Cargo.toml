@@ -20,8 +20,8 @@ dev = ["test-policy-path", "debug-audit-stderr"]
 
 [dependencies]
 # Same policy format, registry and rule evaluation as the OpenSSL provider.
-# DRAFT: pinned to lexcipher-sec/lexcipher-openssl#22 (format v3). Back to a tag once it is released.
-lexcipher-format = { git = "https://github.com/lexcipher-sec/lexcipher-openssl", rev = "bd85b51d8f02aa244f442dca03dfedc239a78a5b" }
+# DRAFT: pinned to lexcipher-openssl main after #22 (format v3). Back to a tag once it is released.
+lexcipher-format = { git = "https://github.com/lexcipher-sec/lexcipher-openssl", rev = "a43c27461ad104d060646b02df01de043eaa4dda" }
 jni = { version = "0.21", default-features = false }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 libc = "0.2"

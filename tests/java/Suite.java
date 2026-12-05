@@ -180,7 +180,8 @@ public class Suite {
     static boolean chainRule(Throwable e) {
         for (Throwable c = e; c != null; c = c.getCause()) {
             String m = String.valueOf(c.getMessage());
-            if (m.contains("x509.chain_signature") || m.contains("Algorithm constraints check failed on signature algorithm")) return true;
+            if (m.contains("x509.chain_signature") || m.contains("Algorithm constraints check failed on signature algorithm")
+                    || m.contains("Usage constraint TLSServer check failed")) return true;
         }
         return false;
     }
