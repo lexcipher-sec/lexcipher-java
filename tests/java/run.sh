@@ -71,6 +71,7 @@ for v in $VERSIONS; do
   n=$(grep -c '"decision":"audit_' "$W/stderr-$v-audit.txt" || true)
   printf '== Temurin %-3s audit events: %s\n' "$v" "$n"
   [ "$n" -ge 10 ] || { echo "too few audit events"; fail=1; }
+  grep -q '"op":"java-x509"' "$W/stderr-$v-audit.txt" || { echo "no java-x509 audit event"; fail=1; }
 done
 # Alpine: a library that cannot load must say why (wrong libc build, missing libgcc).
 if [ "$FLAVOR" = alpine ]; then

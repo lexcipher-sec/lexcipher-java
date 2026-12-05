@@ -308,6 +308,12 @@ Two layers enforce it:
    `CertPathValidatorException` / `CertPathBuilderException` that names the rule and the
    certificate.
 
+In TLS under `enforce`, Layer 1 usually refuses the chain first, inside PKIX validation.
+`validate` / `build` then throw before the hook runs, so the refusal is the JDK's
+(`Usage constraint TLSServer check failed: SHA256 used with certificate: …`) and no
+`java-x509` event is sent for it. Under `audit`, and for validations outside TLS, the hook
+decides and the events are sent.
+
 Without a policy the hook refuses application calls (as every hook does) and lets the JDK's
 own validations through.
 

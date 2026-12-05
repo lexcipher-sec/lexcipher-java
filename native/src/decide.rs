@@ -1347,16 +1347,19 @@ fn digestless(sigalg: &str) -> bool {
 }
 
 /// The digest of a certificate signature: `md=` (RSASSA-PSS parameters), else the part
-/// before `with` (`SHA384withECDSA`, `SHA3-256withRSA`).
+/// before `with` (`SHA384withECDSA`, `SHA3-256withRSA`), else the registry name of the
+/// signature (`RSA-SHA2-384`, `ECDSA-SHA3-256`): `getSigAlgName()` is the OID when the JDK
+/// has no name for it (`1.2.840.10045.4.3.3`).
 fn x509_digest(sigalg: &str, md: Option<&str>) -> Option<&'static AlgDef> {
-    let name = match md {
-        Some(m) if !m.trim().is_empty() => m.trim(),
-        _ => {
-            let i = sigalg.to_ascii_uppercase().find("WITH")?;
-            &sigalg[..i]
-        }
-    };
-    digest_def(name)
+    if let Some(m) = md.map(str::trim).filter(|m| !m.is_empty()) {
+        return digest_def(m);
+    }
+    if let Some(i) = sigalg.to_ascii_uppercase().find("WITH") {
+        return digest_def(&sigalg[..i]);
+    }
+    let canon = lookup(AlgClass::Signature, sigalg)?.canonical();
+    let (_, digest) = canon.split_once('-')?;
+    digest_def(digest)
 }
 
 /// One certificate of a validated chain (the trust anchor is never asked).

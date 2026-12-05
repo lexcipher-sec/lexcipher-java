@@ -112,25 +112,50 @@ public class Suite {
 
     /** Validate (or build) the path leaf ← anchor; returns the leaf's signature algorithm. */
     static String path(String leaf, String anchor, boolean build) throws Exception {
-        java.security.cert.X509Certificate l = pem(leaf);
+        return chainPath(anchor, build, leaf);
+    }
+
+    /** Validates (or builds) {@code certs}, leaf first, up to {@code anchor}. */
+    static String chainPath(String anchor, boolean build, String... certs) throws Exception {
+        java.util.List<java.security.cert.X509Certificate> l = new java.util.ArrayList<>();
+        for (String c : certs) l.add(pem(c));
         java.util.Set<java.security.cert.TrustAnchor> ta =
             java.util.Collections.singleton(new java.security.cert.TrustAnchor(pem(anchor), null));
         if (build) {
             java.security.cert.X509CertSelector sel = new java.security.cert.X509CertSelector();
-            sel.setCertificate(l);
+            sel.setCertificate(l.get(0));
             java.security.cert.PKIXBuilderParameters bp = new java.security.cert.PKIXBuilderParameters(ta, sel);
             bp.setRevocationEnabled(false);
             bp.addCertStore(java.security.cert.CertStore.getInstance("Collection",
-                new java.security.cert.CollectionCertStoreParameters(java.util.Collections.singletonList(l))));
+                new java.security.cert.CollectionCertStoreParameters(l)));
             java.security.cert.CertPathBuilder.getInstance("PKIX").build(bp);
         } else {
             java.security.cert.PKIXParameters pp = new java.security.cert.PKIXParameters(ta);
             pp.setRevocationEnabled(false);
-            java.security.cert.CertPath cp = java.security.cert.CertificateFactory.getInstance("X.509")
-                .generateCertPath(java.util.Collections.singletonList(l));
+            java.security.cert.CertPath cp = java.security.cert.CertificateFactory.getInstance("X.509").generateCertPath(l);
             java.security.cert.CertPathValidator.getInstance("PKIX").validate(cp, pp);
         }
-        return l.getSigAlgName();
+        return l.get(0).getSigAlgName();
+    }
+
+    /**
+     * Strict: {@code f} must be refused by the chain rule with a message containing {@code text}
+     * (which certificate, which digest). Otherwise it must succeed; with no valid policy the
+     * refusal is passed on, so the case expects {@code OK}.
+     */
+    static Object chainRefused(String text, X f) throws Exception {
+        boolean refuse = mode.startsWith("strict");
+        Object o;
+        try {
+            o = f.run();
+        } catch (Exception e) {
+            StringBuilder m = new StringBuilder();
+            for (Throwable c = e; c != null; c = c.getCause()) m.append(c.getMessage()).append(" | ");
+            if (refuse && chainRule(e) && m.indexOf(text) >= 0) return "refused: " + text;
+            throw e;
+        }
+        if (refuse) throw new IllegalStateException("not refused by x509.chain_signature: " + o);
+        return o;
     }
 
     static KeyStore store(String f) throws Exception {
@@ -339,6 +364,15 @@ public class Suite {
         t("CertPathValidator: leaf signed SHA-256", strict(D), () -> path("leaf256.pem", "root.pem", false));
         t("CertPathBuilder: leaf signed SHA-384", OK, () -> path("leaf384.pem", "root.pem", true));
         t("CertPathBuilder: leaf signed SHA-256", strict(D), () -> path("leaf256.pem", "root.pem", true));
+        t("CertPathValidator: SHA-384 intermediate, SHA-384 leaf", OK, () -> chainPath("root.pem", false, "leaf-inter384.pem", "inter384.pem"));
+        t("CertPathValidator: SHA-256 intermediate, SHA-384 leaf", OK,
+            () -> chainRefused("certificate 1 of the path", () -> chainPath("root.pem", false, "leaf-inter256.pem", "inter256.pem")));
+        t("CertPathBuilder: SHA-256 intermediate, SHA-384 leaf", OK,
+            () -> chainRefused("certificate 1 of the path", () -> chainPath("root.pem", true, "leaf-inter256.pem", "inter256.pem")));
+        if (javaFeature() >= 11) { // RSASSA-PSS certificates: Java 11+
+            t("CertPathValidator: RSASSA-PSS leaf, SHA-256 in the parameters", OK,
+                () -> chainRefused("SHA2-256", () -> path("pss-leaf.pem", "rsa-root.pem", false)));
+        }
         if (javaFeature() >= 15) {
             t("CertPathValidator: Ed25519 chain (no digest: exempt)", OK, () -> path("ed-leaf.pem", "ed-root.pem", false));
         }

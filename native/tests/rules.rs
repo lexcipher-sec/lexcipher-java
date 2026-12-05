@@ -872,6 +872,11 @@ fn x509_chain_signature_digests() {
     assert_eq!(mode("SHA256withECDSA", ""), Mode::Deny);
     assert_eq!(mode("SHA1withRSA", ""), Mode::Deny);
     assert_eq!(mode("SHA3-384withECDSA", ""), Mode::Deny);
+    // The OID, when the JDK has no name for the signature algorithm.
+    assert_eq!(mode("1.2.840.10045.4.3.3", ""), Mode::Allow); // ecdsa-with-SHA384
+    assert_eq!(mode("1.2.840.113549.1.1.13", ""), Mode::Allow); // sha512WithRSAEncryption
+    assert_eq!(mode("1.2.840.10045.4.3.2", ""), Mode::Deny); // ecdsa-with-SHA256
+    assert_eq!(mode("2.16.840.1.101.3.4.3.11", ""), Mode::Deny); // ecdsa-with-SHA3-384
     // RSASSA-PSS: the digest comes from the parameters.
     assert_eq!(mode("RSASSA-PSS", "md=SHA-384"), Mode::Allow);
     assert_eq!(mode("RSASSA-PSS", "md=SHA-256"), Mode::Deny);

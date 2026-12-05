@@ -76,8 +76,10 @@ jobs:
         with: { distribution: temurin, java-version: "21" }
       - name: lexcipherctl (test policies) at the pinned lexcipher-openssl ref
         run: |
+          # `--tag` for a release tag, `--rev` for a commit: the same key as native/Cargo.toml.
+          kind=$(grep -oP 'lexcipher-openssl", \K(tag|rev)(?= = ")' native/Cargo.toml)
           ref=$(grep -oP 'lexcipher-openssl", (tag|rev) = "\K[^"]+' native/Cargo.toml)
-          cargo install --locked --git https://github.com/lexcipher-sec/lexcipher-openssl --rev "$ref" lexcipherctl
+          cargo install --locked --git https://github.com/lexcipher-sec/lexcipher-openssl "--$kind" "$ref" lexcipherctl
       # Dev build: TEST-ONLY anchors, test policy path, audit events on stderr. Never shipped.
       - run: LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex cargo build --features dev -p lexcipher-jni
       # Maven Central rate-limits CI runners (HTTP 429): cache the repository, retry with back-off.
@@ -115,8 +117,10 @@ jobs:
         with: { distribution: temurin, java-version: "21" }
       - name: lexcipherctl (test policies) at the pinned lexcipher-openssl ref
         run: |
+          # `--tag` for a release tag, `--rev` for a commit: the same key as native/Cargo.toml.
+          kind=$(grep -oP 'lexcipher-openssl", \K(tag|rev)(?= = ")' native/Cargo.toml)
           ref=$(grep -oP 'lexcipher-openssl", (tag|rev) = "\K[^"]+' native/Cargo.toml)
-          cargo install --locked --git https://github.com/lexcipher-sec/lexcipher-openssl --rev "$ref" lexcipherctl
+          cargo install --locked --git https://github.com/lexcipher-sec/lexcipher-openssl "--$kind" "$ref" lexcipherctl
       # Release loader (real owner / mode checks, fixed path), TEST-ONLY anchors. Never shipped.
       - run: LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex cargo build --release -p lexcipher-jni
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
