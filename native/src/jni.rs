@@ -89,8 +89,8 @@ pub extern "system" fn Java_io_github_lexciphersec_agent_Native_check<'l>(
     ret(&mut env, r)
 }
 
-/// The application really used something that is not plainly allowed: one audit event
-/// (deduplicated and rate-limited by the provider's audit code).
+/// The application really used something that is not plainly allowed: emit audit events
+/// for all worst-severity components (deduplicated and rate-limited by the provider's audit code).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_lexciphersec_agent_Native_event<'l>(
     mut env: JNIEnv<'l>,
@@ -111,21 +111,27 @@ pub extern "system" fn Java_io_github_lexciphersec_agent_Native_event<'l>(
         ) else {
             return;
         };
-        let decision = match (d.mode, d.violation.is_some()) {
-            (Mode::Allow, _) => return,
-            (Mode::Deny, _) => audit::Decision::EnforceDeny,
-            (Mode::Audit, true) => audit::Decision::AuditPass,
-            (Mode::Audit, false) => audit::Decision::Use,
-        };
-        let shown = if d.alg.is_empty() { &alg } else { &d.alg };
-        audit::event(
-            p,
-            o.event_name(),
-            shown,
-            decision,
-            if d.rule.is_empty() { "table" } else { d.rule },
-            d.violation.as_ref(),
-        );
+        for item in d.all() {
+            let decision = match (item.mode, item.violation.is_some()) {
+                (Mode::Allow, _) => continue,
+                (Mode::Deny, _) => audit::Decision::EnforceDeny,
+                (Mode::Audit, true) => audit::Decision::AuditPass,
+                (Mode::Audit, false) => audit::Decision::Use,
+            };
+            let shown = if item.alg.is_empty() { &alg } else { &item.alg };
+            audit::event(
+                p,
+                o.event_name(),
+                shown,
+                decision,
+                if item.rule.is_empty() {
+                    "table"
+                } else {
+                    item.rule
+                },
+                item.violation.as_ref(),
+            );
+        }
     });
 }
 

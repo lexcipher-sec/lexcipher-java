@@ -114,6 +114,8 @@ pub struct Decision {
     /// `table` or the rule name (`rsa.keygen`, `hmac`, ...).
     pub rule: &'static str,
     pub violation: Option<Violation>,
+    /// Additional components of a compound name that reached the same worst [`Mode`].
+    pub also: Vec<Decision>,
 }
 
 impl Decision {
@@ -123,11 +125,16 @@ impl Decision {
             alg: String::new(),
             rule: "",
             violation: None,
+            also: Vec::new(),
         }
     }
 
-    /// Text for the exception / log line.
-    pub fn message(&self) -> String {
+    /// Primary decision followed by any other worst-severity components of a compound name.
+    pub fn all(&self) -> impl Iterator<Item = &Decision> {
+        std::iter::once(self).chain(self.also.iter())
+    }
+
+    fn single_message(&self) -> String {
         match (&self.violation, self.mode) {
             (Some(v), Mode::Deny) => format!(
                 "{} denied by policy ({}: {:?}, observed {}, required {})",
@@ -141,6 +148,17 @@ impl Decision {
             (None, _) => format!("{} audited ({})", self.alg, self.rule),
         }
     }
+
+    /// Text for the exception / log line (all worst-severity components joined by `; `).
+    pub fn message(&self) -> String {
+        if self.also.is_empty() {
+            return self.single_message();
+        }
+        self.all()
+            .map(Self::single_message)
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
 }
 
 /// The strictest of several decisions (deny > audit > allow).
@@ -152,11 +170,39 @@ fn rank(m: Mode) -> u8 {
     }
 }
 
+fn same_violation(a: Option<&Violation>, b: Option<&Violation>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            x.kind == y.kind && x.observed == y.observed && x.required == y.required
+        }
+        _ => false,
+    }
+}
+
+fn same_reason(a: &Decision, b: &Decision) -> bool {
+    a.mode == b.mode
+        && a.alg == b.alg
+        && a.rule == b.rule
+        && same_violation(a.violation.as_ref(), b.violation.as_ref())
+}
+
 fn worst(ds: impl IntoIterator<Item = Decision>) -> Decision {
-    let mut out = Decision::allow();
-    for d in ds {
-        if rank(d.mode) > rank(out.mode) {
-            out = d;
+    let mut flat = Vec::new();
+    for mut d in ds {
+        let extra = std::mem::take(&mut d.also);
+        flat.push(d);
+        flat.extend(extra);
+    }
+    let max_rank = flat.iter().map(|d| rank(d.mode)).max().unwrap_or(0);
+    if max_rank == 0 {
+        return Decision::allow();
+    }
+    let mut iter = flat.into_iter().filter(|d| rank(d.mode) == max_rank);
+    let mut out = iter.next().unwrap_or_else(Decision::allow);
+    for d in iter {
+        if !same_reason(&out, &d) && !out.also.iter().any(|x| same_reason(x, &d)) {
+            out.also.push(d);
         }
     }
     out
@@ -173,6 +219,7 @@ fn from_mode(m: AlgMode, alg: &str) -> Decision {
         alg: alg.to_owned(),
         rule: "table",
         violation: None,
+        also: Vec::new(),
     }
 }
 
@@ -187,6 +234,7 @@ fn from_verdict(v: Verdict, alg: &str, rule: &'static str) -> Decision {
         alg: alg.to_owned(),
         rule,
         violation,
+        also: Vec::new(),
     }
 }
 

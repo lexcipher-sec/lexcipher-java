@@ -682,3 +682,120 @@ fn unknown_uses_global_default_action() {
         );
     }
 }
+
+#[test]
+fn compound_decision_reports_all_denied_parts() {
+    let b = base_policy()
+        .alg(AlgClass::Digest, "MD5", AlgMode::Deny)
+        .unwrap()
+        .alg(AlgClass::Cipher, "DES-CBC", AlgMode::Deny)
+        .unwrap()
+        .alg(AlgClass::Kdf, "PBKDF1", AlgMode::Deny)
+        .unwrap();
+    let d = decide(
+        b.payload(),
+        &Query {
+            op: Op::Jca,
+            alg: "PBEWithMD5AndDES",
+            a: 0,
+            b: 0,
+            detail: "Cipher",
+        },
+    );
+    assert_eq!(d.mode, Mode::Deny);
+    let algs: Vec<&str> = d.all().map(|x| x.alg.as_str()).collect();
+    assert_eq!(algs, vec!["MD5", "DES/CBC", "PBKDF1"]);
+    assert_eq!(
+        d.message(),
+        "MD5 denied by policy (table); DES/CBC denied by policy (table); PBKDF1 denied by policy (table)"
+    );
+
+    // Lower-severity Audit parts are not mixed into a Deny decision.
+    let mixed = base_policy()
+        .alg(AlgClass::Digest, "MD5", AlgMode::Audit)
+        .unwrap()
+        .alg(AlgClass::Cipher, "DES-CBC", AlgMode::Deny)
+        .unwrap();
+    let d = decide(
+        mixed.payload(),
+        &Query {
+            op: Op::Jca,
+            alg: "PBEWithMD5AndDES",
+            a: 0,
+            b: 0,
+            detail: "Cipher",
+        },
+    );
+    assert_eq!(d.mode, Mode::Deny);
+    assert!(d.also.is_empty());
+    assert_eq!(d.message(), "DES/CBC denied by policy (table)");
+}
+
+#[test]
+fn compound_decision_reports_all_audited_parts() {
+    let b = base_policy()
+        .alg(AlgClass::Digest, "MD5", AlgMode::Audit)
+        .unwrap()
+        .alg(AlgClass::Cipher, "DES-CBC", AlgMode::Audit)
+        .unwrap();
+    let d = decide(
+        b.payload(),
+        &Query {
+            op: Op::Jca,
+            alg: "PBEWithMD5AndDES",
+            a: 0,
+            b: 0,
+            detail: "Cipher",
+        },
+    );
+    assert_eq!(d.mode, Mode::Audit);
+    let algs: Vec<&str> = d.all().map(|x| x.alg.as_str()).collect();
+    assert_eq!(algs, vec!["MD5", "DES/CBC"]);
+    assert_eq!(d.message(), "MD5 audited (table); DES/CBC audited (table)");
+}
+
+#[test]
+fn nested_compound_decision_flattens_all_violations() {
+    // Composite PQ signature: EC curve rule denial (nested worst) + digest table denial.
+    let p384 = registry::lookup(AlgClass::Curve, "P-384").unwrap().idx;
+    let mut curves = AlgSet::EMPTY;
+    curves.insert(p384);
+    let b = base_policy()
+        .ec(EcOp::Sign, curves, RuleMode::Enforce)
+        .alg(AlgClass::Digest, "SHA2-512", AlgMode::Deny)
+        .unwrap();
+    let d = decide(
+        b.payload(),
+        &Query {
+            op: Op::Jca,
+            alg: "MLDSA65-ECDSA-P256-SHA512",
+            a: 0,
+            b: 0,
+            detail: "Signature",
+        },
+    );
+    assert_eq!(d.mode, Mode::Deny);
+    let msg = d.message();
+    assert!(msg.contains("P-256 denied by policy (ec.sign"), "{msg}");
+    assert!(msg.contains("SHA2-512 denied by policy (table)"), "{msg}");
+
+    // TLS cipher suite: both SHA1 and DES-EDE3-CBC denied.
+    let tls_b = base_policy()
+        .alg(AlgClass::Digest, "SHA1", AlgMode::Deny)
+        .unwrap()
+        .alg(AlgClass::Cipher, "DES-EDE3-CBC", AlgMode::Deny)
+        .unwrap();
+    let d = decide(
+        tls_b.payload(),
+        &Query {
+            op: Op::TlsCipher,
+            alg: "TLS_RSA_WITH_3DES_EDE_CBC_SHA",
+            a: 0,
+            b: 0,
+            detail: "",
+        },
+    );
+    assert_eq!(d.mode, Mode::Deny);
+    let algs: Vec<&str> = d.all().map(|x| x.alg.as_str()).collect();
+    assert_eq!(algs, vec!["SHA1", "DES-EDE3-CBC"]);
+}
