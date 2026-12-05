@@ -38,7 +38,7 @@ Three properties follow from this design:
 ## 2. The shared core: one registry, one policy, one evaluator
 
 Everything below is the `lexcipher-format` crate, used unchanged by the OpenSSL provider, by
-`lexcipherctl` and by this repository's native library (pinned to tag `v0.2.1`).
+`lexcipherctl` and by this repository's native library (pinned to tag `v0.3.0`).
 
 ### 2.1 The algorithm registry
 

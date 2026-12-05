@@ -11,8 +11,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 lexcipher-jni = { path = "../native" }
-# DRAFT: pinned to lexcipher-openssl main after #22 (format v3). Back to a tag once it is released.
-lexcipher-format = { git = "https://github.com/lexcipher-sec/lexcipher-openssl", rev = "a43c27461ad104d060646b02df01de043eaa4dda" }
+lexcipher-format = { git = "https://github.com/lexcipher-sec/lexcipher-openssl", tag = "v0.3.0" }
 
 # Not part of the main workspace: needs nightly and libFuzzer.
 [workspace]

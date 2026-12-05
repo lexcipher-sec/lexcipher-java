@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **Breaking:** reads `policy.bin` format v3 (lexcipher-openssl 0.3). Rebuild and re-sign
+- **Breaking:** reads `policy.bin` format v3 (lexcipher-openssl 0.3.0). Rebuild and re-sign
   policies with that `lexcipherctl`; this release refuses format v2.
 - A compound name that is denied now also reports its parts that are only audited (after the
   denied ones, as `audited`), in the exception message and as audit events. The decision is
