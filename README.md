@@ -16,8 +16,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="license"></a>
 </p>
 
-> **Status: pre-release (0.1.0-alpha).** The agent, its native engine and RPM / DEB packages
-> work and are tested on Java 8 → 26 and in Keycloak. Interfaces may still change; roll out
+> **Status: pre-release (0.1.0-alpha).** The agent, its native engine and RPM / DEB / APK packages
+> work and are tested on Java 8 → 26 (glibc and Alpine) and in Keycloak. It reads `policy.bin`
+> format v3, written by lexcipher-openssl 0.3. Interfaces may still change; roll out
 > with a policy in `audit` mode first.
 
 ## What it is
@@ -116,7 +117,7 @@ The native library must match the image's C library and CPU:
 The agent looks for the library in `/usr/lib64/lexcipher/` and `/usr/lib/lexcipher/`, or
 where `-Dlexcipher.native=/path/liblexcipher_jni.so` says. It never extracts native code at
 run time, so read-only root file systems and `noexec` `/tmp` work. For Kubernetes, put the
-two files in an image or a volume (for example copied by an init container) and point
+two files in an image or a volume (an init container may copy these two, but not the policy) and point
 `-javaagent` and `-Dlexcipher.native` at them; see [docs/kubernetes.md](docs/kubernetes.md) for
 mounting `/etc/lexcipher/policy.bin` cleanly under the loader's root-owner, non-writable and
 `O_NOFOLLOW` checks. If the library cannot load (wrong libc build,
