@@ -183,7 +183,9 @@ for what the agent actually asks. If the agent itself cannot install, the JVM do
 **JDK-internal calls are exempt.** When the first caller frame outside the JCA machinery is
 in `sun.*`, `jdk.*`, `com.sun.*` or `java.util.jar.*` (TLS handshakes, `SecureRandom`, JAR
 verification), the call is not checked. The JVM's own TLS is governed by Layer 1 (§ 4.6)
-instead, and the JVM keeps working even with a deny-all policy.
+instead, and the JVM keeps working even with a deny-all policy. The one exception is
+`x509.chain_signature` (§ 4.6a): certificate-path validation is checked whoever calls it,
+because TLS is what that rule is for.
 
 ### 4.4 Mapping Java names onto the registry
 
@@ -270,11 +272,52 @@ so the JDK's TLS and certificate path validation follow it natively. Only `deny`
 - `jdk.tls.namedGroups`, `jdk.tls.{client,server}.SignatureSchemes`,
   `jdk.tls.{client,server}.protocols`: the policy's lists, intersected with a value the
   application already set;
-- `jdk.security.defaultKeySize`: the RSA keygen minimum, unless the application set it.
+- `jdk.security.defaultKeySize`: the RSA keygen minimum, unless the application set it;
+- `x509.chain_signature` (enforce): each digest outside the allowed set, as a
+  `jdk.certpath.disabledAlgorithms` entry **scoped to TLS certificate paths**:
+  `SHA256 usage TLSServer TLSClient`. A bare `SHA256` would also remove SHA-256 handshake
+  signatures: JSSE checks signature schemes against the certpath list too
+  (`SSLAlgorithmConstraints`, `withDefaultCertPathConstraints`). A `usage` entry only
+  applies when a TLS server or client chain is validated.
 
 `jdk.crypto.disabledAlgorithms` is deliberately not set: it also restricts the JDK itself.
 For a JVM that cannot run the agent, `lexcipher-java gen` prints the same settings as a
 `java.security` file and `-D` flags (no per-call decisions, no audit).
+
+### 4.6a Certificate chains (`x509.chain_signature`)
+
+The rule restricts the digests used to sign the certificates of a validated chain, not
+handshake signatures (those are `tls.signature_algorithms`). Same semantics as the guard's
+`X509_verify_cert` interposition in lexcipher-openssl:
+
+- every certificate of the path is checked, the leaf included; the trust anchor never is (a
+  PKIX path does not contain it: it is trusted by configuration);
+- signatures with no separate digest (Ed25519, Ed448, ML-DSA, SLH-DSA) are exempt; the
+  signature tables govern them;
+- an unknown digest, or an RSA / ECDSA signature without one, fails closed;
+- RSASSA-PSS: the digest comes from the parameters (absent: SHA-1).
+
+Two layers enforce it:
+
+1. Layer 1 (`enforce` only): the scoped `jdk.certpath.disabledAlgorithms` entries above,
+   which also cover the `SunX509` trust manager (it never calls `CertPathValidator`).
+2. Hooks on `CertPathValidator.validate` and `CertPathBuilder.build` (JSSE's PKIX trust
+   manager uses one or the other): after a successful validation, each certificate is
+   decided (`java-x509` events). This covers `audit`, and every other path validation:
+   application code, code signing, other libraries. A refusal is a
+   `CertPathValidatorException` / `CertPathBuilderException` that names the rule and the
+   certificate.
+
+Without a policy the hook refuses application calls (as every hook does) and lets the JDK's
+own validations through.
+
+Not covered, as in OpenSSL with `SSL_VERIFY_NONE`: a trust manager that does not validate at
+all ("trust all"), and code that catches the refusal and carries on. Both are the
+application's choice to skip validation; the rule applies to chains that are validated.
+
+`ec.sign` and `ec.verify` take a `digests` list too, like `rsa.sign` / `rsa.verify`.
+`Signature` with an EC key passes the digest of its algorithm name (`SHA384withECDSA` →
+SHA-384); `NONEwithECDSA` has none and the digest rule does not apply.
 
 ### 4.7 Audit
 

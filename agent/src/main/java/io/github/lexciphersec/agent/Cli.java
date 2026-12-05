@@ -14,7 +14,9 @@ import java.util.Locale;
  *   status                              policy, library, Layer 1
  *   check &lt;JcaType&gt; &lt;name&gt;              e.g. check Cipher DESede/CBC/PKCS5Padding
  *   check rsa &lt;bits&gt; &lt;PURPOSE&gt;          KEYGEN SIGNING VERIFYING ENCRYPTION DECRYPTION
- *   check ec &lt;curve&gt; &lt;PURPOSE&gt;          KEYGEN SIGNING VERIFYING AGREEMENT
+ *   check ec &lt;curve&gt; &lt;PURPOSE&gt;          KEYGEN SIGNING VERIFYING AGREEMENT (SIGNING;md=SHA256)
+ *   check x509 &lt;sigalg&gt; [digest]         a certificate signature in a chain (SHA256withECDSA,
+ *                                       RSASSA-PSS SHA-384, Ed25519)
  *   check tls &lt;protocol&gt;
  *   check pbkdf2 &lt;prf&gt; &lt;iterations&gt; &lt;salt bytes&gt;
  *   check hmac &lt;alg&gt; &lt;key bytes&gt;
@@ -106,7 +108,7 @@ final class Cli {
 
     private static int check(Lib lib, List<String> a, PrintStream out) throws Exception {
         if (a.size() < 2) {
-            out.println("usage: check <JcaType|rsa|ec|tls|pbkdf2|hmac> ...");
+            out.println("usage: check <JcaType|rsa|ec|x509|tls|pbkdf2|hmac> ...");
             return 2;
         }
         String kind = a.get(0);
@@ -124,6 +126,10 @@ final class Cli {
             case "ec":
                 op = Hooks.EC;
                 detail = a.size() > 2 ? a.get(2) : "KEYGEN";
+                break;
+            case "x509":
+                op = Hooks.X509;
+                detail = a.size() > 2 ? "md=" + a.get(2) : "";
                 break;
             case "tls":
                 op = Hooks.TLS_PROTOCOL;

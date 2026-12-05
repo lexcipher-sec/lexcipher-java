@@ -38,6 +38,20 @@ final class Advices {
         }
     }
 
+    static final class CertPathValidate {
+        @Advice.OnMethodExit
+        static void exit(@Advice.Argument(0) Object path) {
+            Hooks.certPathValidated(path);
+        }
+    }
+
+    static final class CertPathBuild {
+        @Advice.OnMethodExit
+        static void exit(@Advice.Return Object result) {
+            Hooks.certPathBuilt(result);
+        }
+    }
+
     static final class Spi {
         @Advice.OnMethodExit
         static void exit(@Advice.This Object spi) {

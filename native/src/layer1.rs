@@ -39,6 +39,46 @@ const TLS_CIPHERS: &[(&str, &str)] = &[
     ("CHACHA20-POLY1305", "ChaCha20-Poly1305"),
 ];
 const SIGNATURES: &[(&str, &str)] = &[("DSA", "DSA")];
+/// Registry digest → the name the JDK's `AlgorithmDecomposer` gives the digest part of a
+/// certificate signature (`SHA384withECDSA` → `SHA384`, `SHA3-256withRSA` → `SHA3-256`).
+const CHAIN_DIGESTS: &[(&str, &str)] = &[
+    ("MD2", "MD2"),
+    ("MD5", "MD5"),
+    ("SHA1", "SHA1"),
+    ("SHA2-224", "SHA224"),
+    ("SHA2-256", "SHA256"),
+    ("SHA2-384", "SHA384"),
+    ("SHA2-512", "SHA512"),
+    ("SHA2-512/224", "SHA512/224"),
+    ("SHA2-512/256", "SHA512/256"),
+    ("SHA3-224", "SHA3-224"),
+    ("SHA3-256", "SHA3-256"),
+    ("SHA3-384", "SHA3-384"),
+    ("SHA3-512", "SHA3-512"),
+];
+
+/// `x509.chain_signature` (enforce): every digest outside the allowed set, as a
+/// `jdk.certpath.disabledAlgorithms` entry **scoped with `usage TLSServer TLSClient`**.
+///
+/// A bare `SHA256` there would also remove SHA-256 handshake signatures: JSSE checks
+/// signature schemes against the certpath list too (`SSLAlgorithmConstraints` with
+/// `withDefaultCertPathConstraints`). A `usage` entry only matches certificate-path checks
+/// of a TLS server or client chain, so the handshake keeps its own rules. Other path
+/// validations (and `audit`) are handled by the `CertPathValidator` / `CertPathBuilder` hooks.
+fn chain_entries(p: &Payload, already: &[String]) -> Vec<String> {
+    let r = &p.x509;
+    if !enforced(r.mode) || r.chain_digests.is_empty() {
+        return Vec::new();
+    }
+    CHAIN_DIGESTS
+        .iter()
+        .filter(|(reg, tok)| {
+            let idx = registry::lookup(AlgClass::Digest, reg).map(|d| d.idx);
+            idx.is_some_and(|i| !r.chain_digests.contains(i)) && !already.iter().any(|a| a == tok)
+        })
+        .map(|(_, tok)| format!("{tok} usage TLSServer TLSClient"))
+        .collect()
+}
 
 /// OpenSSL TLS signature-scheme names that the JDK spells differently.
 fn java_sigalg(n: &str) -> &str {
@@ -84,8 +124,10 @@ pub fn render(p: &Payload) -> String {
     if !tls.is_empty() {
         out += &format!("S jdk.tls.disabledAlgorithms {}\n", tls.join(","));
     }
-    if !common.is_empty() {
-        out += &format!("S jdk.certpath.disabledAlgorithms {}\n", common.join(","));
+    let mut certpath = common.clone();
+    certpath.extend(chain_entries(p, &common));
+    if !certpath.is_empty() {
+        out += &format!("S jdk.certpath.disabledAlgorithms {}\n", certpath.join(","));
     }
 
     if enforced(p.tls.mode) {

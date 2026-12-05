@@ -9,7 +9,7 @@
 
 use lexcipher_format::registry::{self, AlgClass, AlgDef};
 use lexcipher_format::{
-    AlgMode, EcOp, HmacFacts, Payload, Pbkdf2Facts, RsaFacts, RsaOp, Verdict, Violation,
+    AlgMode, EcFacts, EcOp, HmacFacts, Payload, Pbkdf2Facts, RsaFacts, RsaOp, Verdict, Violation,
 };
 
 /// Operation codes shared with `io.github.lexciphersec.agent.Hooks` (keep in sync).
@@ -41,6 +41,9 @@ pub enum Op {
     TlsProtocol = 10,
     /// `alg` = TLS / JSSE cipher suite name (e.g. `TLS_AES_256_GCM_SHA384`).
     TlsCipher = 11,
+    /// One certificate of a validated chain: `alg` = its signature algorithm,
+    /// `detail` = `md=<digest>` when the algorithm name does not carry it (RSASSA-PSS).
+    X509 = 12,
 }
 
 impl Op {
@@ -57,6 +60,7 @@ impl Op {
             9 => Self::BcPrimitive,
             10 => Self::TlsProtocol,
             11 => Self::TlsCipher,
+            12 => Self::X509,
             _ => return None,
         })
     }
@@ -73,6 +77,7 @@ impl Op {
             Self::Ec => "java-ec",
             Self::Bc | Self::BcPrimitive => "java-bc",
             Self::TlsProtocol | Self::TlsCipher => "java-tls",
+            Self::X509 => "java-x509",
         }
     }
 }
@@ -883,7 +888,7 @@ fn composite(p: &Payload, u: &str, class: AlgClass) -> Option<Decision> {
                     } else {
                         "SIGNING"
                     };
-                    ds.push(ec(p, c, purpose));
+                    ds.push(ec(p, c, purpose, None));
                 }
             }
             _ if i + 1 == toks.len() && class != AlgClass::Keymgmt => {
@@ -1259,7 +1264,18 @@ pub fn curve_name(id: &str) -> Option<&'static str> {
         .or_else(|| lookup(AlgClass::Curve, id).map(|d| d.canonical()))
 }
 
-fn ec(p: &Payload, curve: &str, purpose: &str) -> Decision {
+/// `md=` of a signature query → the digest's registry index for an EC rule. `None`: no
+/// digest (raw / pre-hashed ECDSA, keygen, key agreement). A name the registry does not
+/// know → `Some(0)`, which is never in an allow-set (fails closed when `digests` is set).
+fn ec_digest(md: Option<&str>) -> Option<u8> {
+    let md = md?.trim();
+    if md.is_empty() || md.eq_ignore_ascii_case("NONE") {
+        return None;
+    }
+    Some(digest_def(md).map_or(0, |d| d.idx))
+}
+
+fn ec(p: &Payload, curve: &str, purpose: &str, md: Option<&str>) -> Decision {
     let (op, rule, tbl) = match purpose {
         "KEYGEN" => (
             EcOp::Keygen,
@@ -1298,11 +1314,63 @@ fn ec(p: &Payload, curve: &str, purpose: &str) -> Decision {
         ),
     };
     let name = curve_name(curve);
-    let idx = name.and_then(|n| lookup(AlgClass::Curve, n)).map(|d| d.idx);
+    let facts = EcFacts {
+        curve_idx: name.and_then(|n| lookup(AlgClass::Curve, n)).map(|d| d.idx),
+        digest_idx: match op {
+            EcOp::Sign | EcOp::Verify => ec_digest(md),
+            EcOp::Keygen | EcOp::KeyExch => None,
+        },
+    };
     worst([
         tbl,
-        from_verdict(p.eval_ec(op, idx), name.unwrap_or(curve), rule),
+        from_verdict(p.eval_ec(op, &facts), name.unwrap_or(curve), rule),
     ])
+}
+
+// ---------------------------------------------------------------- X.509 chains
+
+/// Signature algorithms with no separate digest: governed by the signature tables, not by
+/// `x509.chain_signature` (same list as lexcipher-guard). Anything else without a known
+/// digest fails closed.
+fn digestless(sigalg: &str) -> bool {
+    let u = norm(sigalg);
+    let canon = lookup(AlgClass::Signature, sigalg)
+        .map(|d| d.canonical().to_ascii_uppercase())
+        .unwrap_or_default();
+    let is = |n: &str| u == n || canon == n;
+    is("ED25519")
+        || is("ED448")
+        || u.starts_with("ML-DSA-")
+        || canon.starts_with("ML-DSA-")
+        || u.starts_with("SLH-DSA-")
+        || canon.starts_with("SLH-DSA-")
+}
+
+/// The digest of a certificate signature: `md=` (RSASSA-PSS parameters), else the part
+/// before `with` (`SHA384withECDSA`, `SHA3-256withRSA`).
+fn x509_digest(sigalg: &str, md: Option<&str>) -> Option<&'static AlgDef> {
+    let name = match md {
+        Some(m) if !m.trim().is_empty() => m.trim(),
+        _ => {
+            let i = sigalg.to_ascii_uppercase().find("WITH")?;
+            &sigalg[..i]
+        }
+    };
+    digest_def(name)
+}
+
+/// One certificate of a validated chain (the trust anchor is never asked).
+fn x509(p: &Payload, q: &Query) -> Decision {
+    if digestless(q.alg) {
+        return Decision::allow();
+    }
+    let def = x509_digest(q.alg, q.kv("md"));
+    let shown = def.map_or_else(|| q.alg.to_string(), |d| d.canonical().to_string());
+    from_verdict(
+        p.eval_x509_chain(def.map(|d| d.idx)),
+        &shown,
+        "x509.chain_signature",
+    )
 }
 
 // ---------------------------------------------------------------- Bouncy Castle
@@ -1394,7 +1462,7 @@ fn bc(p: &Payload, q: &Query) -> Decision {
         "ECDSA" | "ECDH" | "ECDHC" | "ECMQV" | "ECCDH" => {
             let curve = q.kv("curve").unwrap_or("");
             let purpose = if u == "ECDSA" { purpose } else { "AGREEMENT" };
-            ec(p, curve, purpose)
+            ec(p, curve, purpose, None)
         }
         "X25519" | "X448" | "DHB" | "DH" | "DHU" | "MQV" => key_agreement(p, svc),
         "ED25519" | "ED448" | "DSA" | "SM2" => {
@@ -1667,10 +1735,11 @@ pub fn decide(p: &Payload, q: &Query) -> Decision {
         Op::Pbkdf2 => pbkdf2(p, q.alg, u64::try_from(q.a).ok(), usize::try_from(q.b).ok()),
         Op::Jca => jca(p, q.detail, q.alg),
         Op::Rsa => rsa(p, q, q.a),
-        Op::Ec => ec(p, q.alg, q.purpose()),
+        Op::Ec => ec(p, q.alg, q.purpose(), q.kv("md")),
         Op::Bc => bc(p, q),
         Op::BcPrimitive => bc_primitive(p, q),
         Op::TlsProtocol => tls_protocol(p, q.alg),
         Op::TlsCipher => tls_cipher(p, q.alg),
+        Op::X509 => x509(p, q),
     }
 }

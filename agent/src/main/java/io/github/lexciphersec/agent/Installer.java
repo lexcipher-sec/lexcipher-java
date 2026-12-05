@@ -43,6 +43,7 @@ public final class Installer {
         "java.security.KeyPairGenerator", "java.security.KeyPairGeneratorSpi", "javax.crypto.Cipher",
         "javax.crypto.Mac", "javax.crypto.KeyAgreement", "javax.crypto.SecretKeyFactory",
         "javax.crypto.KeyGenerator", "javax.net.ssl.SSLContext", "javax.crypto.KEM", "javax.crypto.KDF",
+        "java.security.cert.CertPathValidator", "java.security.cert.CertPathBuilder",
     };
 
     private static final String[] SPI_BASES = {
@@ -260,6 +261,17 @@ public final class Installer {
             public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
                 return x.visit(Advice.to(Advices.SignatureInitSign.class, loc).on(named("initSign")))
                     .visit(Advice.to(Advices.SignatureInitVerify.class, loc).on(named("initVerify")));
+            }
+        }));
+        // x509.chain_signature: every validated or built certificate path (TLS included).
+        b = b.type(named("java.security.cert.CertPathValidator")).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.CertPathValidate.class, loc).on(named("validate").and(takesArguments(2))));
+            }
+        }));
+        b = b.type(named("java.security.cert.CertPathBuilder")).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.CertPathBuild.class, loc).on(named("build").and(takesArguments(1))));
             }
         }));
         b = b.type(named("javax.crypto.Mac")).transform(t(new Visit() {

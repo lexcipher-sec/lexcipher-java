@@ -805,3 +805,96 @@ fn nested_compound_decision_flattens_all_violations() {
     let algs: Vec<&str> = d.all().map(|x| x.alg.as_str()).collect();
     assert_eq!(algs, vec!["SHA1", "DES-EDE3-CBC"]);
 }
+
+fn digests(names: &[&str]) -> AlgSet {
+    let mut s = AlgSet::EMPTY;
+    for n in names {
+        s.insert(registry::lookup(AlgClass::Digest, n).unwrap().idx);
+    }
+    s
+}
+
+fn q<'a>(op: Op, alg: &'a str, detail: &'a str) -> Query<'a> {
+    Query {
+        op,
+        alg,
+        a: 0,
+        b: 0,
+        detail,
+    }
+}
+
+#[test]
+fn ec_sign_and_verify_digests() {
+    let p256 = registry::lookup(AlgClass::Curve, "P-256").unwrap().idx;
+    let mut curves = AlgSet::EMPTY;
+    curves.insert(p256);
+    let allowed = digests(&["SHA2-256", "SHA2-384"]);
+    let b = base_policy()
+        .ec(EcOp::Sign, curves, RuleMode::Enforce)
+        .ec_digests(EcOp::Sign, allowed)
+        .ec(EcOp::Verify, curves, RuleMode::Audit)
+        .ec_digests(EcOp::Verify, allowed)
+        .ec(EcOp::KeyExch, curves, RuleMode::Enforce);
+    let p = b.payload();
+    let mode = |detail: &str| decide(p, &q(Op::Ec, "P-256", detail)).mode;
+
+    assert_eq!(mode("SIGNING;md=SHA256"), Mode::Allow);
+    assert_eq!(mode("SIGNING;md=SHA-384"), Mode::Allow);
+    assert_eq!(mode("SIGNING;md=SHA1"), Mode::Deny);
+    assert_eq!(mode("SIGNING;md=SHA3-256"), Mode::Deny);
+    // Unknown digest name: fails closed (registry index 0 is never in a set).
+    assert_eq!(mode("SIGNING;md=NOTADIGEST"), Mode::Deny);
+    // No digest (NONEwithECDSA, pre-hashed input): the digest rule does not apply.
+    assert_eq!(mode("SIGNING"), Mode::Allow);
+    assert_eq!(mode("SIGNING;md=NONE"), Mode::Allow);
+    // verify is in audit mode.
+    assert_eq!(mode("VERIFYING;md=SHA1"), Mode::Audit);
+    // Key agreement never looks at a digest.
+    assert_eq!(mode("AGREEMENT;md=SHA1"), Mode::Allow);
+    // The curve is still checked first.
+    assert_eq!(
+        decide(p, &q(Op::Ec, "secp256k1", "SIGNING;md=SHA256")).mode,
+        Mode::Deny
+    );
+    let d = decide(p, &q(Op::Ec, "P-256", "SIGNING;md=SHA1"));
+    assert!(d.message().contains("ec.sign"), "{}", d.message());
+}
+
+#[test]
+fn x509_chain_signature_digests() {
+    let b = base_policy().x509_chain(digests(&["SHA2-384", "SHA2-512"]), RuleMode::Enforce);
+    let p = b.payload();
+    let mode = |alg: &str, detail: &str| decide(p, &q(Op::X509, alg, detail)).mode;
+
+    assert_eq!(mode("SHA384withECDSA", ""), Mode::Allow);
+    assert_eq!(mode("SHA512withRSA", ""), Mode::Allow);
+    assert_eq!(mode("SHA256withECDSA", ""), Mode::Deny);
+    assert_eq!(mode("SHA1withRSA", ""), Mode::Deny);
+    assert_eq!(mode("SHA3-384withECDSA", ""), Mode::Deny);
+    // RSASSA-PSS: the digest comes from the parameters.
+    assert_eq!(mode("RSASSA-PSS", "md=SHA-384"), Mode::Allow);
+    assert_eq!(mode("RSASSA-PSS", "md=SHA-256"), Mode::Deny);
+    // No digest to check: exempt (governed by the signature tables), like lexcipher-guard.
+    for alg in ["Ed25519", "Ed448", "ML-DSA-65", "SLH-DSA-SHA2-128s"] {
+        assert_eq!(mode(alg, ""), Mode::Allow, "{alg}");
+    }
+    // Unknown or digest-less RSA / ECDSA: fail closed.
+    for alg in ["RSASSA-PSS", "1.2.3.4", "ECDSA", "RSA", ""] {
+        assert_eq!(mode(alg, ""), Mode::Deny, "{alg:?}");
+    }
+    let d = decide(p, &q(Op::X509, "SHA256withECDSA", ""));
+    assert_eq!(d.rule, "x509.chain_signature");
+    assert!(d.message().contains("SHA2-256"), "{}", d.message());
+
+    // audit: reported, not refused; off / no rule: allowed.
+    let audit = base_policy().x509_chain(digests(&["SHA2-384"]), RuleMode::Audit);
+    assert_eq!(
+        decide(audit.payload(), &q(Op::X509, "SHA256withECDSA", "")).mode,
+        Mode::Audit
+    );
+    assert_eq!(
+        decide(base_policy().payload(), &q(Op::X509, "SHA1withRSA", "")).mode,
+        Mode::Allow
+    );
+}

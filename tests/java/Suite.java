@@ -100,6 +100,96 @@ public class Suite {
         return "RSA-" + ((RSAPublicKey) kp.getPublic()).getModulus().bitLength();
     }
 
+    // ------------------------------------------------------------ X.509 (tests/java/pki.sh)
+    static final String PKI = "/w/pki/";
+    static final char[] PW = "changeit".toCharArray();
+
+    static java.security.cert.X509Certificate pem(String f) throws Exception {
+        try (java.io.InputStream in = new java.io.FileInputStream(PKI + f)) {
+            return (java.security.cert.X509Certificate) java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(in);
+        }
+    }
+
+    /** Validate (or build) the path leaf ← anchor; returns the leaf's signature algorithm. */
+    static String path(String leaf, String anchor, boolean build) throws Exception {
+        java.security.cert.X509Certificate l = pem(leaf);
+        java.util.Set<java.security.cert.TrustAnchor> ta =
+            java.util.Collections.singleton(new java.security.cert.TrustAnchor(pem(anchor), null));
+        if (build) {
+            java.security.cert.X509CertSelector sel = new java.security.cert.X509CertSelector();
+            sel.setCertificate(l);
+            java.security.cert.PKIXBuilderParameters bp = new java.security.cert.PKIXBuilderParameters(ta, sel);
+            bp.setRevocationEnabled(false);
+            bp.addCertStore(java.security.cert.CertStore.getInstance("Collection",
+                new java.security.cert.CollectionCertStoreParameters(java.util.Collections.singletonList(l))));
+            java.security.cert.CertPathBuilder.getInstance("PKIX").build(bp);
+        } else {
+            java.security.cert.PKIXParameters pp = new java.security.cert.PKIXParameters(ta);
+            pp.setRevocationEnabled(false);
+            java.security.cert.CertPath cp = java.security.cert.CertificateFactory.getInstance("X.509")
+                .generateCertPath(java.util.Collections.singletonList(l));
+            java.security.cert.CertPathValidator.getInstance("PKIX").validate(cp, pp);
+        }
+        return l.getSigAlgName();
+    }
+
+    static KeyStore store(String f) throws Exception {
+        KeyStore ks = KeyStore.getInstance("PKCS12");
+        try (java.io.InputStream in = new java.io.FileInputStream(PKI + f)) {
+            ks.load(in, PW);
+        }
+        return ks;
+    }
+
+    /** TLS 1.3 on loopback, server certificate from {@code keystore}, the test anchor trusted. */
+    static String tls(String keystore) throws Exception {
+        javax.net.ssl.KeyManagerFactory kmf = javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm());
+        kmf.init(store(keystore), PW);
+        javax.net.ssl.TrustManagerFactory tmf = javax.net.ssl.TrustManagerFactory.getInstance("PKIX");
+        tmf.init(store("trust.p12"));
+        javax.net.ssl.SSLContext ctx = javax.net.ssl.SSLContext.getInstance("TLSv1.3");
+        ctx.init(kmf.getKeyManagers(), tmf.getTrustManagers(), null);
+        final javax.net.ssl.SSLServerSocket ss = (javax.net.ssl.SSLServerSocket)
+            ctx.getServerSocketFactory().createServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress());
+        ss.setSoTimeout(20000);
+        Thread server = new Thread(() -> {
+            try (javax.net.ssl.SSLSocket so = (javax.net.ssl.SSLSocket) ss.accept()) {
+                so.startHandshake();
+                so.getOutputStream().write(1);
+                so.getOutputStream().flush();
+            } catch (Exception e) {
+                // the client reports the failure
+            }
+        });
+        server.setDaemon(true);
+        server.start();
+        try (javax.net.ssl.SSLSocket c = (javax.net.ssl.SSLSocket) ctx.getSocketFactory().createSocket("localhost", ss.getLocalPort())) {
+            c.setSoTimeout(20000);
+            javax.net.ssl.SSLParameters sp = c.getSSLParameters();
+            sp.setEndpointIdentificationAlgorithm("HTTPS");
+            c.setSSLParameters(sp);
+            c.startHandshake();
+            if (c.getInputStream().read() != 1) throw new IllegalStateException("no data");
+            return c.getSession().getProtocol() + " " + c.getSession().getCipherSuite();
+        } finally {
+            ss.close();
+        }
+    }
+
+    /** Was this refused by x509.chain_signature (the agent's hook or the JDK's Layer 1 entry)? */
+    static boolean chainRule(Throwable e) {
+        for (Throwable c = e; c != null; c = c.getCause()) {
+            String m = String.valueOf(c.getMessage());
+            if (m.contains("x509.chain_signature") || m.contains("Algorithm constraints check failed on signature algorithm")) return true;
+        }
+        return false;
+    }
+
+    static int javaFeature() {
+        String v = System.getProperty("java.specification.version");
+        return v.startsWith("1.") ? Integer.parseInt(v.substring(2)) : Integer.parseInt(v);
+    }
+
     public static void main(String[] a) throws Exception {
         mode = a[0];
         boolean closed = mode.equals("closed");
@@ -238,9 +328,35 @@ public class Suite {
         t("RSA-OAEP SHA-256 (BC), RSA-3072", OK, () -> { Cipher c = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding", "BC"); c.init(Cipher.ENCRYPT_MODE, rsaGen("BC", 3072).getPublic()); return c.doFinal(new byte[1]); });
         t("Signature SHA256withECDSA (BC), P-256", OK, () -> { KeyPairGenerator g = KeyPairGenerator.getInstance("EC", "BC"); g.initialize(new ECGenParameterSpec("P-256")); Signature s = Signature.getInstance("SHA256withECDSA", "BC"); s.initSign(g.generateKeyPair().getPrivate()); s.update((byte) 1); return s.sign(); });
 
+        System.out.println("-- EC digests (ec.sign.digests)");
+        t("Signature SHA384withECDSA initSign, P-256", OK, () -> { KeyPairGenerator g = KeyPairGenerator.getInstance("EC"); g.initialize(new ECGenParameterSpec("secp256r1")); Signature s = Signature.getInstance("SHA384withECDSA"); s.initSign(g.generateKeyPair().getPrivate()); s.update((byte) 1); return s.sign(); });
+        t("Signature SHA1withECDSA initSign, P-256 (digest not in ec.sign)", strict(D), () -> { KeyPairGenerator g = KeyPairGenerator.getInstance("EC"); g.initialize(new ECGenParameterSpec("secp256r1")); Signature s = Signature.getInstance("SHA1withECDSA"); s.initSign(g.generateKeyPair().getPrivate()); return null; });
+        t("Signature SHA1withECDSA initVerify, P-256 (verify: no digest rule)", OK, () -> { KeyPairGenerator g = KeyPairGenerator.getInstance("EC"); g.initialize(new ECGenParameterSpec("secp256r1")); Signature s = Signature.getInstance("SHA1withECDSA"); s.initVerify(g.generateKeyPair().getPublic()); return null; });
+
+        System.out.println("-- X.509 chains (x509.chain_signature: SHA-384 / SHA-512)");
+        t("CertPathValidator: leaf signed SHA-384 (anchor SHA-256: not checked)", OK, () -> path("leaf384.pem", "root.pem", false));
+        t("CertPathValidator: leaf signed SHA-256", strict(D), () -> path("leaf256.pem", "root.pem", false));
+        t("CertPathBuilder: leaf signed SHA-384", OK, () -> path("leaf384.pem", "root.pem", true));
+        t("CertPathBuilder: leaf signed SHA-256", strict(D), () -> path("leaf256.pem", "root.pem", true));
+        if (javaFeature() >= 15) {
+            t("CertPathValidator: Ed25519 chain (no digest: exempt)", OK, () -> path("ed-leaf.pem", "ed-root.pem", false));
+        }
+        t("TLS 1.3: SHA-384 chain, P-256 key (handshake signs with SHA-256)", OK, () -> tls("leaf384.p12"));
+        t("TLS 1.3: leaf signed SHA-256", strict(D), () -> tls("leaf256.p12"));
+
         if (Boolean.getBoolean("suite.network")) {
             System.out.println("-- network");
-            t("HTTPS to github.com (JDK TLS internals)", A, () -> { javax.net.ssl.HttpsURLConnection c = (javax.net.ssl.HttpsURLConnection) new java.net.URL("https://github.com").openConnection(); c.setConnectTimeout(10000); return String.valueOf(c.getResponseCode()); });
+            // github.com's leaf is signed with SHA-256: refused under strict, by the chain rule only.
+            t("HTTPS to github.com (JDK TLS internals)", A, () -> {
+                try {
+                    javax.net.ssl.HttpsURLConnection c = (javax.net.ssl.HttpsURLConnection) new java.net.URL("https://github.com").openConnection();
+                    c.setConnectTimeout(10000);
+                    return String.valueOf(c.getResponseCode());
+                } catch (Exception e) {
+                    if (mode.startsWith("strict") && chainRule(e)) return "refused by x509.chain_signature, as the policy requires";
+                    throw e;
+                }
+            });
         }
         System.out.println(bad == 0 ? "RESULT: " + total + " cases as expected" : "RESULT: " + bad + " of " + total + " unexpected");
         System.exit(bad == 0 ? 0 : 1);
