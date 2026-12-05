@@ -39,7 +39,9 @@ kind load docker-image --name "$CLUSTER" "$IMG" "$IMG_BAKED"
 kubectl create configmap lexcipher-policy --from-file=policy.bin="$W/policy.bin"
 kubectl create secret generic lexcipher-policy --from-file=policy.bin="$W/policy.bin"
 
-STATUS='["java", "-Dlexcipher.native=/opt/lexcipher/liblexcipher_jni.so", "-javaagent:/opt/lexcipher/lexcipher-agent.jar", "-jar", "/opt/lexcipher/lexcipher-agent.jar", "status"]'
+# As in docs/kubernetes.md § 8. Without -javaagent: the agent would also put this jar on the
+# boot class path, and running it again with -jar then loads its classes twice.
+STATUS='["java", "-Dlexcipher.native=/opt/lexcipher/liblexcipher_jni.so", "-jar", "/opt/lexcipher/lexcipher-agent.jar", "status"]'
 
 # pod <name> <image> <extra pod-spec YAML (indented 2)> <extra container YAML (indented 6)> [extra securityContext fields]
 pod() {
