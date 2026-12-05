@@ -39,7 +39,7 @@ for p in strict audit; do
   lexcipherctl build "tests/policies/$p.yaml" --out "$W/$p.bin" --sign-key tests/keys/TEST-ONLY-policy-signing.pem >/dev/null
 done
 lexcipherctl build tests/policies/strict.yaml --out "$W/wrongkey.bin" --sign-key tests/keys/TEST-ONLY-wrong-key.pem >/dev/null
-chmod 0644 "$W"/*.bin
+chmod 0644 "$W"/strict.bin "$W"/audit.bin "$W"/wrongkey.bin  # not kc-audit.bin (root-owned)
 
 run() { # <image> <java> <policy.bin> <suite mode> [extra java options]
   local img=$1 v=$2 pol=$3 mode=$4; shift 4
