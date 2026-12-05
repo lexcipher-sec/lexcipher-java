@@ -114,9 +114,14 @@ kubectl create secret generic lexcipher-policy --from-file=policy.bin
 
 - **`image` volumes** mount the contents of an OCI image read-only. Where your cluster supports
   them, publish the policy as a small image (`FROM scratch`, `COPY --chown=0:0 --chmod=0644
-  policy.bin /policy.bin`) and mount the volume **as the directory** `/etc/lexcipher`. containerd
-  accepts only directory `subPath`s for image volumes, so `subPath: policy.bin` fails with
-  `only directory subpath is supported`. The files are regular files, not symlinks.
+  policy.bin /policy.bin`) and mount the volume **as the directory** `/etc/lexcipher`. The files
+  are regular files, not symlinks, so they pass the checks.
+  - A file `subPath` (`subPath: policy.bin`) fails on containerd with `only directory subpath is
+    supported`: Kubernetes defines image volumes as directories only (KEP-4639 leaves single files
+    out of scope). To mount just part of a larger image, put the policy in its own directory
+    (`/lexcipher/policy.bin`) and use `subPath: lexcipher` with `mountPath: /etc/lexcipher`.
+  - Don't work around it with a symlink from `/etc/lexcipher/policy.bin` to the mounted file:
+    `O_NOFOLLOW` refuses it. Copying it with a non-root init container fails the owner check.
 - **CSI volumes** work when the driver presents root-owned files that are not group- or
   world-writable. Check with `stat` (see [§ 8](#8-checking-inside-a-pod)) before relying on one.
 
