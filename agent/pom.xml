@@ -6,7 +6,7 @@
 
   <groupId>io.github.lexcipher-sec</groupId>
   <artifactId>lexcipher-agent</artifactId>
-  <version>0.1.0-alpha.3</version>
+  <version>0.1.0-alpha.4</version>
   <packaging>jar</packaging>
   <name>lexcipher-agent</name>
   <description>Java agent that enforces the lexcipher crypto policy on every JVM (Java 8 and later)</description>

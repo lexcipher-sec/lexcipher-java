@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0-alpha.4] - 2026-12-05
+
 ### Changed
 
 - **Breaking:** reads `policy.bin` format v3 (lexcipher-openssl 0.3.0). Rebuild and re-sign
@@ -33,6 +35,9 @@ All notable changes to this project are documented here. The format follows
 - When the library cannot load, the start-up message says why: a glibc build on a musl
   system, a missing `libgcc` on Alpine, or a glibc older than 2.34.
 - README: which package or tarball to use in containers, distroless images and Kubernetes.
+- `docs/kubernetes.md`: getting `policy.bin` into a non-root Pod without privileges (image,
+  `Secret` / `ConfigMap` with `subPath`, `image` volume, `hostPath`), what the loader refuses
+  and why, and OpenShift notes.
 
 ## [0.1.0-alpha.3] - 2026-12-04
 
@@ -111,7 +116,8 @@ installable package yet.
 
 - `p384` 0.14: avoids `crypto-bigint` 0.5 (RUSTSEC-2026-0387).
 
-[Unreleased]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.3...HEAD
+[Unreleased]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.4...HEAD
+[0.1.0-alpha.4]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.3...v0.1.0-alpha.4
 [0.1.0-alpha.3]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.2...v0.1.0-alpha.3
 [0.1.0-alpha.2]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.1...v0.1.0-alpha.2
 [0.1.0-alpha.1]: https://github.com/lexcipher-sec/lexcipher-java/releases/tag/v0.1.0-alpha.1
