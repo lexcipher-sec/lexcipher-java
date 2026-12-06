@@ -75,7 +75,9 @@ for v in $VERSIONS; do
   # TLS 1.2 finite-field DH, decided by the policy even though JSSE does the DH itself. The
   # server offers one suite (jdk.tls.server.cipherSuites, read by the JDK); the client keeps
   # the JDK defaults. <policy> <server suite> <expected> [JVM options]
-  if [ "$v" != 8 ]; then
+  # Java 8: current 8u (TLS stack from 8u261) has FFDHE groups, the same non-FFDHE fallback
+  # and jdk.tls.ephemeralDHKeySize up to 8192, so it runs the same probes.
+  if true; then
     while read -r pol suite want opts; do
       [ -n "$pol" ] || continue
       out=$("$ENGINE" run --rm "${USEROPT[@]}" -v "$PWD/$W:/w:z" -w /w -e LEXCIPHER_TEST_POLICY_PATH="/w/$pol.bin" "$img" \
