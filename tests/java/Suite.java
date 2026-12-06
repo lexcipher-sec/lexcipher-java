@@ -323,7 +323,7 @@ public class Suite {
         t("SecretKeyFactory PBKDF2WithHmacSHA256, 1 iteration", strict(D), () -> SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(new PBEKeySpec("p".toCharArray(), new byte[16], 1, 256)));
         t("Cipher PBEWithHmacSHA256AndAES_128, PBEParameterSpec 100000", OK, () -> pbeCipher(100000, 16, false));
         t("Cipher PBEWithHmacSHA256AndAES_128, PBEParameterSpec 1 iter", strict(D), () -> pbeCipher(1, 16, false));
-        t("Cipher PBEWithHmacSHA256AndAES_128, PBEParameterSpec 4B salt", strict(D), () -> pbeCipher(100000, 4, false));
+        t("Cipher PBEWithHmacSHA256AndAES_128, PBEParameterSpec 8B salt", strict(D), () -> pbeCipher(100000, 8, false));
         t("Cipher PBEWithHmacSHA256AndAES_128, AlgorithmParameters 1 it", strict(D), () -> pbeCipher(1, 16, true));
         // Strict: DESede denied, SHA-1 only audited. The refusal must name both parts.
         t("PBEWithSHA1AndDESede: denial also reports the audited SHA-1", OK, () -> {
