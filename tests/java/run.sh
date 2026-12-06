@@ -52,7 +52,7 @@ run() { # <image> <java> <policy.bin> <suite mode> [extra java options]
 }
 
 "$ENGINE" run --rm "${USEROPT[@]}" -v "$PWD:/src:z" -v "$PWD/$W:/w:z" docker.io/library/eclipse-temurin:25-jdk \
-  sh -c "rm -rf /w/suite && javac -nowarn --release 8 -cp /w/bcprov.jar -d /w/suite /src/tests/java/Suite.java /src/tests/java/DheProbe.java 2>&1 | grep -v '^warning\|^Note' || true
+  sh -c "rm -rf /w/suite && javac -nowarn --release 8 -cp /w/bcprov.jar -d /w/suite /src/tests/java/FakeComSunMail.java /src/tests/java/Suite.java /src/tests/java/DheProbe.java 2>&1 | grep -v '^warning\|^Note' || true
          sh /src/tests/java/pki.sh /w/pki >/dev/null 2>&1 || { echo 'pki.sh failed'; sh -x /src/tests/java/pki.sh /w/pki; exit 1; }"
 
 fail=0

@@ -67,6 +67,31 @@ public class Suite {
         return new KeyPair(kf.generatePublic(new RSAPublicKeySpec(n, e)), kf.generatePrivate(new RSAPrivateKeySpec(n, d)));
     }
 
+    static String xmlSignRsa1024() throws Exception {
+        javax.xml.parsers.DocumentBuilderFactory dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+        dbf.setNamespaceAware(true);
+        org.w3c.dom.Document doc = dbf.newDocumentBuilder().newDocument();
+        doc.appendChild(doc.createElement("doc"));
+        javax.xml.crypto.dsig.XMLSignatureFactory fac = javax.xml.crypto.dsig.XMLSignatureFactory.getInstance("DOM");
+        javax.xml.crypto.dsig.Reference ref = fac.newReference("",
+            fac.newDigestMethod(javax.xml.crypto.dsig.DigestMethod.SHA256, null),
+            java.util.Collections.singletonList(fac.newTransform(
+                javax.xml.crypto.dsig.Transform.ENVELOPED,
+                (javax.xml.crypto.dsig.spec.TransformParameterSpec) null)),
+            null, null);
+        javax.xml.crypto.dsig.SignedInfo si = fac.newSignedInfo(
+            fac.newCanonicalizationMethod(
+                javax.xml.crypto.dsig.CanonicalizationMethod.INCLUSIVE,
+                (javax.xml.crypto.dsig.spec.C14NMethodParameterSpec) null),
+            fac.newSignatureMethod("http://www.w3.org/2001/04/xmldsig-more#rsa-sha256", null),
+            java.util.Collections.singletonList(ref));
+        javax.xml.crypto.dsig.dom.DOMSignContext dsc =
+            new javax.xml.crypto.dsig.dom.DOMSignContext(rsa1024().getPrivate(), doc.getDocumentElement());
+        dsc.setProperty("org.jcp.xml.dsig.secureValidation", Boolean.FALSE);
+        fac.newXMLSignature(si, null).sign(dsc);
+        return "signed";
+    }
+
     static Object spi(String type, String alg) throws Exception {
         for (Provider p : Security.getProviders()) {
             Provider.Service s = p.getService(type, alg);
@@ -304,6 +329,8 @@ public class Suite {
         t("Provider.Service.newInstance(Cipher DES)", strict(D), () -> spi("Cipher", "DES"));
         t("reflection: new com.sun.crypto.provider.DESCipher()", strict(D), () -> { Constructor<?> c = Class.forName("com.sun.crypto.provider.DESCipher").getDeclaredConstructor(); c.setAccessible(true); return c.newInstance(); });
         t("Cipher AES/ECB, AlgorithmParameters overload", strict(D), () -> { Cipher c = Cipher.getInstance("AES/ECB/PKCS5Padding"); c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(new byte[16], "AES"), (AlgorithmParameters) null); return null; });
+        t("com.sun.mail.* on app classpath calling MD5", strict(D), () -> com.sun.mail.FakeComSunMail.md5());
+        t("XMLDSig (javax.xml.crypto) signing with RSA-1024", strict(D), () -> xmlSignRsa1024());
 
         System.out.println("-- Bouncy Castle lightweight API");
         t("new SHA256Digest()", OK, () -> new SHA256Digest());

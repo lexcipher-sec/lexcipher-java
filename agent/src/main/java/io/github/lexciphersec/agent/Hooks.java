@@ -115,19 +115,78 @@ public final class Hooks {
         String c = e.getClassName();
         return c.startsWith("io.github.lexciphersec.agent.") || c.startsWith("java.security.")
             || c.startsWith("javax.crypto.") || c.startsWith("javax.net.ssl.") || c.startsWith("sun.security.jca.")
+            || c.startsWith("javax.xml.crypto.")
+            || c.startsWith("com.sun.org.apache.xml.internal.security.")
+            || c.startsWith("org.jcp.xml.dsig.internal.")
             || c.startsWith("java.lang.reflect.") || c.startsWith("java.lang.invoke.")
             || c.startsWith("jdk.internal.reflect.") || c.startsWith("sun.reflect.")
             || c.equals("java.lang.Class") || e.getMethodName().equals("<init>")
             || e.getMethodName().equals("setEnabledCipherSuites");
     }
 
+    // Java 9+: StackTraceElement#getClassLoaderName / #getModuleName (null on Java 8).
+    private static final Method STE_LOADER;
+    private static final Method STE_MODULE;
+    // Java 8 fallback: extension class loader (sees rt.jar + jre/lib/ext, not application -cp).
+    private static final ClassLoader EXT_LOADER;
+    private static final ConcurrentHashMap<String, Boolean> JDK_CLASS = new ConcurrentHashMap<String, Boolean>();
+
+    static {
+        Method loader = null, module = null;
+        try {
+            loader = StackTraceElement.class.getMethod("getClassLoaderName");
+            module = StackTraceElement.class.getMethod("getModuleName");
+        } catch (NoSuchMethodException e) {
+            // Java 8: no modules
+        }
+        STE_LOADER = loader;
+        STE_MODULE = module;
+        ClassLoader sys = module == null ? ClassLoader.getSystemClassLoader() : null;
+        EXT_LOADER = sys != null ? sys.getParent() : null;
+    }
+
+    private static boolean isJdkPackage(String c) {
+        return c.startsWith("sun.") || c.startsWith("com.sun.") || c.startsWith("jdk.")
+            || c.startsWith("java.util.jar.");
+    }
+
+    private static boolean isJdkFrame(StackTraceElement e) {
+        String c = e.getClassName();
+        if (!isJdkPackage(c)) return false;
+        if (STE_MODULE != null) {
+            try {
+                String loader = (String) STE_LOADER.invoke(e);
+                String mod = (String) STE_MODULE.invoke(e);
+                // Classes added via -Xbootclasspath/a: live in the unnamed module (mod == null)
+                // and are not exempted.
+                return (loader == null || "platform".equals(loader))
+                    && mod != null && (mod.startsWith("java.") || mod.startsWith("jdk."));
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+        Boolean cached = JDK_CLASS.get(c);
+        if (cached != null) return cached;
+        boolean ok;
+        enter();
+        try {
+            Class.forName(c, false, EXT_LOADER);
+            ok = true;
+        } catch (Throwable t) {
+            ok = false;
+        } finally {
+            exit();
+        }
+        if (JDK_CLASS.size() > 20000) JDK_CLASS.clear();
+        JDK_CLASS.put(c, ok);
+        return ok;
+    }
+
     /** Is the first caller outside the crypto API part of the JDK itself? */
     static boolean jdkInternal() {
         for (StackTraceElement e : new Throwable().getStackTrace()) {
             if (plumbing(e)) continue;
-            String c = e.getClassName();
-            return c.startsWith("sun.") || c.startsWith("com.sun.") || c.startsWith("jdk.")
-                || c.startsWith("java.util.jar.");
+            return isJdkFrame(e);
         }
         return false;
     }

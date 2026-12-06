@@ -180,10 +180,16 @@ Buddy is never affected. Aliases and OIDs are canonicalised in the agent the sam
 inventory is (`Names.java` and `tools/inventory/resolve.py`), so the coverage proof holds
 for what the agent actually asks. If the agent itself cannot install, the JVM does not start.
 
-**JDK-internal calls are exempt.** When the first caller frame outside the JCA machinery is
-in `sun.*`, `jdk.*`, `com.sun.*` or `java.util.jar.*` (TLS handshakes, `SecureRandom`, JAR
-verification), the call is not checked. The JVM's own TLS is governed by Layer 1 (§ 4.6)
-instead, and the JVM keeps working even with a deny-all policy. The one exception is
+**JDK-internal calls are exempt.** When the first caller frame outside the JCA and XMLDSig
+machinery (`javax.xml.crypto.*`, `com.sun.org.apache.xml.internal.security.*`,
+`org.jcp.xml.dsig.internal.*`) is in `sun.*`, `jdk.*`, `com.sun.*` or `java.util.jar.*`
+**and** belongs to the JDK itself (TLS handshakes, `SecureRandom`, JAR verification), the
+call is not checked. On Java 9+, JDK ownership requires the boot or platform class loader
+and a `java.*` or `jdk.*` module, so third-party libraries in `com.sun.*` on the classpath
+(such as `com.sun.mail.*` or `com.sun.xml.wss.*`) and classes added via `-Xbootclasspath/a:`
+are governed as application code. On Java 8, ownership is checked by resolving the class via
+the extension class loader. The JVM's own TLS is governed by Layer 1 (§ 4.6) instead, and
+the JVM keeps working even with a deny-all policy. The one exception is
 `x509.chain_signature` (§ 4.6a): certificate-path validation is checked whoever calls it,
 because TLS is what that rule is for.
 
@@ -386,5 +392,10 @@ the picture is clean.
   classes ..."). It is harmless.
 - Algorithms OpenSSL does not have (GOST, Skein, Falcon, …) cannot be named in a policy;
   they follow the class default and `default_action`.
+- On Java 8 (no module system), the JDK-internal caller check resolves the caller class via
+  the extension class loader, which cannot distinguish `rt.jar` from classes appended via
+  `-Xbootclasspath/a:` (modifying the boot class path already requires JVM command-line
+  control). On Java 9+, `-Xbootclasspath/a:` classes live in the unnamed module and are not
+  exempt.
 
 [lexcipher-openssl]: https://github.com/lexcipher-sec/lexcipher-openssl

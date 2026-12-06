@@ -215,6 +215,7 @@ public final class Installer {
                 .or(nameStartsWith("java.lang.")).or(nameStartsWith("java.util.")).or(nameStartsWith("java.io."))
                 .or(nameStartsWith("java.nio.")).or(nameStartsWith("java.time.")).or(nameStartsWith("java.text."))
                 .or(nameStartsWith("jdk.internal.")).or(nameStartsWith("sun.nio.")).or(nameStartsWith("sun.reflect."))
+                .or(nameStartsWith("sun.net."))
                 .or(nameStartsWith("kotlin.")).or(nameStartsWith("scala.")).or(nameStartsWith("groovy."))
                 .or(nameContains("$$Lambda")));
 
