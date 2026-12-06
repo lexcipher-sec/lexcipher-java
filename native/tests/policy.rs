@@ -300,7 +300,10 @@ fn layer1_disables_tls_rsa_key_transport_suites_explicitly() {
             )
             .payload(),
     );
-    assert!(!has(&tls_line(&out), "TLS_RSA_WITH_AES_256_GCM_SHA384"), "{out}");
+    assert!(
+        !has(&tls_line(&out), "TLS_RSA_WITH_AES_256_GCM_SHA384"),
+        "{out}"
+    );
 
     let out = layer1::render(
         rsa_allowed()
@@ -314,7 +317,10 @@ fn layer1_disables_tls_rsa_key_transport_suites_explicitly() {
             )
             .payload(),
     );
-    assert!(!has(&tls_line(&out), "TLS_RSA_WITH_AES_256_GCM_SHA384"), "{out}");
+    assert!(
+        !has(&tls_line(&out), "TLS_RSA_WITH_AES_256_GCM_SHA384"),
+        "{out}"
+    );
 
     // RSA allowed in asym_ciphers, but enforced rsa.asym_cipher is OAEP-only (excludes PKCS1).
     let out = layer1::render(
@@ -329,5 +335,8 @@ fn layer1_disables_tls_rsa_key_transport_suites_explicitly() {
             )
             .payload(),
     );
-    assert!(has(&tls_line(&out), "TLS_RSA_WITH_AES_256_GCM_SHA384"), "{out}");
+    assert!(
+        has(&tls_line(&out), "TLS_RSA_WITH_AES_256_GCM_SHA384"),
+        "{out}"
+    );
 }
