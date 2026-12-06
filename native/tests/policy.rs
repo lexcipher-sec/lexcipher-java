@@ -170,10 +170,11 @@ fn layer1_chain_signature_is_scoped_to_tls_certificate_paths() {
         assert!(certpath.split(',').any(|e| e.trim() == t), "{certpath}");
         assert!(!certpath.contains(&format!("{t} usage")), "{certpath}");
     }
-    // Handshake rules are untouched.
+    // Handshake rules are untouched (no bare SHA256 token in jdk.tls.disabledAlgorithms).
     assert!(
-        out.lines()
-            .all(|l| !l.starts_with("S jdk.tls.disabledAlgorithms") || !l.contains("SHA256")),
+        out.lines().all(|l| !l
+            .strip_prefix("S jdk.tls.disabledAlgorithms ")
+            .is_some_and(|v| v.split(',').any(|e| e.trim() == "SHA256"))),
         "{out}"
     );
 
@@ -255,4 +256,78 @@ fn layer1_dhe_follows_the_dh_tables_and_the_ffdhe_groups() {
             .payload(),
     );
     assert!(!tls_line(&out).contains("DH"), "{out}");
+}
+
+#[test]
+fn layer1_disables_tls_rsa_key_transport_suites_explicitly() {
+    use lexcipher_format::model::padding;
+
+    let tls_line = |out: &str| -> String {
+        out.lines()
+            .find(|l| l.starts_with("S jdk.tls.disabledAlgorithms "))
+            .unwrap_or("")
+            .to_owned()
+    };
+    let has = |line: &str, tok: &str| {
+        line.trim_start_matches("S jdk.tls.disabledAlgorithms ")
+            .split(',')
+            .any(|t| t == tok)
+    };
+
+    // RSA denied in asym_ciphers (default deny): TLS_RSA_WITH_* suites are listed explicitly,
+    // without a bare `RSA` token that would also break ECDHE_RSA / DHE_RSA.
+    let out = layer1::render(builder().payload());
+    let tls = tls_line(&out);
+    assert!(has(&tls, "TLS_RSA_WITH_AES_256_GCM_SHA384"), "{out}");
+    assert!(has(&tls, "TLS_RSA_WITH_AES_128_CBC_SHA"), "{out}");
+    assert!(!has(&tls, "RSA"), "bare RSA would remove ECDHE_RSA: {out}");
+
+    // RSA allowed in asym_ciphers and rsa.asym_cipher allows PKCS1 (or is audit): no TLS_RSA_*.
+    let rsa_allowed = || {
+        builder()
+            .alg(AlgClass::AsymCipher, "RSA", AlgMode::Allow)
+            .unwrap()
+    };
+    let out = layer1::render(
+        rsa_allowed()
+            .rsa(
+                RsaOp::AsymCipher,
+                3072,
+                16384,
+                65537,
+                padding::OAEP | padding::PKCS1,
+                RuleMode::Enforce,
+            )
+            .payload(),
+    );
+    assert!(!has(&tls_line(&out), "TLS_RSA_WITH_AES_256_GCM_SHA384"), "{out}");
+
+    let out = layer1::render(
+        rsa_allowed()
+            .rsa(
+                RsaOp::AsymCipher,
+                3072,
+                16384,
+                65537,
+                padding::OAEP,
+                RuleMode::Audit,
+            )
+            .payload(),
+    );
+    assert!(!has(&tls_line(&out), "TLS_RSA_WITH_AES_256_GCM_SHA384"), "{out}");
+
+    // RSA allowed in asym_ciphers, but enforced rsa.asym_cipher is OAEP-only (excludes PKCS1).
+    let out = layer1::render(
+        rsa_allowed()
+            .rsa(
+                RsaOp::AsymCipher,
+                3072,
+                16384,
+                65537,
+                padding::OAEP,
+                RuleMode::Enforce,
+            )
+            .payload(),
+    );
+    assert!(has(&tls_line(&out), "TLS_RSA_WITH_AES_256_GCM_SHA384"), "{out}");
 }

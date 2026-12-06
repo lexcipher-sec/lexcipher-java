@@ -9,6 +9,7 @@
 //!   a value the application already set);
 //! * `D <key> <value>`: a system property default (kept when the application set one).
 
+use lexcipher_format::model::padding;
 use lexcipher_format::registry::{self, AlgClass};
 use lexcipher_format::{AlgMode, Payload, RsaOp, RuleMode};
 
@@ -111,6 +112,29 @@ fn dhe(p: &Payload) -> (Option<String>, Option<u32>) {
     }
 }
 
+/// RSA key-transport suites disabled explicitly when the policy forbids RSA PKCS#1 encryption
+/// (`asym_ciphers` denies `RSA` or enforced `rsa.asym_cipher` excludes `pkcs1`). Current 11u+
+/// builds disable `TLS_RSA_*` by default in `java.security`, but Java 8 does not and has no
+/// wildcard support in `DisabledAlgorithmConstraints`; a bare `RSA` would also remove
+/// `ECDHE_RSA` / `DHE_RSA` suites and RSA certificates.
+const TLS_RSA_SUITES: &[&str] = &[
+    "TLS_RSA_WITH_AES_256_GCM_SHA384",
+    "TLS_RSA_WITH_AES_128_GCM_SHA256",
+    "TLS_RSA_WITH_AES_256_CBC_SHA256",
+    "TLS_RSA_WITH_AES_128_CBC_SHA256",
+    "TLS_RSA_WITH_AES_256_CBC_SHA",
+    "TLS_RSA_WITH_AES_128_CBC_SHA",
+    "SSL_RSA_WITH_3DES_EDE_CBC_SHA",
+];
+
+fn rsa_kex_denied(p: &Payload) -> bool {
+    if denied(p, AlgClass::AsymCipher, "RSA") {
+        return true;
+    }
+    let r = &p.rsa[RsaOp::AsymCipher as usize];
+    enforced(r.mode) && r.padding_mask != 0 && (r.padding_mask & padding::PKCS1) == 0
+}
+
 /// OpenSSL TLS signature-scheme names that the JDK spells differently.
 fn java_sigalg(n: &str) -> &str {
     match n {
@@ -154,6 +178,9 @@ pub fn render(p: &Payload) -> String {
     }
     let (dhe_entry, dhe_bits) = dhe(p);
     tls.extend(dhe_entry);
+    if rsa_kex_denied(p) {
+        tls.extend(TLS_RSA_SUITES.iter().map(|s| (*s).to_string()));
+    }
     if !tls.is_empty() {
         out += &format!("S jdk.tls.disabledAlgorithms {}\n", tls.join(","));
     }
