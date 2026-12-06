@@ -287,6 +287,12 @@ so the JDK's TLS and certificate path validation follow it natively. Only `deny`
   `jdk.tls.ephemeralDHKeySize` to that size (unless the application set it), because a DHE
   server falls back to its own parameters when the client offers no FFDHE group. Outside TLS
   the policy has no DH size rule: DH is allowed or denied as a whole;
+- RSA key-transport suites (`TLS_RSA_WITH_*`): when `asym_ciphers` denies `RSA` or enforced
+  `rsa.asym_cipher` excludes `pkcs1`, Layer 1 adds the `TLS_RSA_WITH_*` suites explicitly to
+  `jdk.tls.disabledAlgorithms`. Current Java 11+ builds already disable `TLS_RSA_*` in their
+  default `java.security`, but Java 8 does not and lacks wildcard support in
+  `DisabledAlgorithmConstraints` (a bare `RSA` token would also remove `ECDHE_RSA` /
+  `DHE_RSA` suites and RSA certificates);
 - `x509.chain_signature` (enforce): each digest outside the allowed set, as a
   `jdk.certpath.disabledAlgorithms` entry **scoped to TLS certificate paths**:
   `SHA256 usage TLSServer TLSClient`. A bare `SHA256` would also remove SHA-256 handshake
@@ -397,5 +403,10 @@ the picture is clean.
   `-Xbootclasspath/a:` (modifying the boot class path already requires JVM command-line
   control). On Java 9+, `-Xbootclasspath/a:` classes live in the unnamed module and are not
   exempt.
+- Parameters that have no rule in `lexcipher-format` v3 stay out of reach in both Java and
+  OpenSSL: GCM tag / IV length, RSA-OAEP digest, and standalone (non-TLS) DH key size (outside
+  TLS, DH is allowed or denied as a whole by the algorithm tables).
+- Java 8 support is tested on current Temurin 8u (8u261+ TLS stack with FFDHE groups and
+  `jdk.tls.ephemeralDHKeySize` up to 8192); older 8u builds are not tested.
 
 [lexcipher-openssl]: https://github.com/lexcipher-sec/lexcipher-openssl
