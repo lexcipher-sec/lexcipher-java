@@ -156,6 +156,18 @@ pub extern "system" fn Java_io_github_lexciphersec_agent_Native_rsaKeygenMin<'l>
     })
 }
 
+/// Audit deduplication window in seconds from the loaded policy (0 = disabled or no policy).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_lexciphersec_agent_Native_auditDedupSec<'l>(
+    _env: JNIEnv<'l>,
+    _c: JClass<'l>,
+) -> jint {
+    guard(0, || match policy::get() {
+        Ok(p) if p.audit.enabled != 0 => jint::from(p.audit.dedup_window_sec.get()),
+        _ => 0,
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_lexciphersec_agent_Native_layer1<'l>(
     mut env: JNIEnv<'l>,

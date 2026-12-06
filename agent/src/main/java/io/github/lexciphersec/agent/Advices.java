@@ -38,6 +38,20 @@ final class Advices {
         }
     }
 
+    static final class TlsSocketHandshake {
+        @Advice.OnMethodExit
+        static void exit(@Advice.This Object sock) {
+            Hooks.tlsSocketHandshaked(sock);
+        }
+    }
+
+    static final class TlsEngineHandshake {
+        @Advice.OnMethodExit
+        static void exit(@Advice.This Object engine, @Advice.Return Object result) {
+            Hooks.tlsEngineResult(engine, result);
+        }
+    }
+
     static final class CertPathValidate {
         @Advice.OnMethodExit
         static void exit(@Advice.Argument(0) Object path) {
@@ -196,6 +210,18 @@ final class Advices {
         @Advice.OnMethodEnter
         static void enter(@Advice.Argument(value = 0, readOnly = false, typing = Assigner.Typing.DYNAMIC) Object params) {
             params = Hooks.bcUpgrade(params);
+        }
+    }
+
+    static final class BcChaChaPoly {
+        @Advice.OnMethodEnter
+        static void enter() {
+            Hooks.enterChaChaPoly();
+        }
+
+        @Advice.OnMethodExit(onThrowable = Throwable.class)
+        static void exit() {
+            Hooks.exitChaChaPoly();
         }
     }
 }

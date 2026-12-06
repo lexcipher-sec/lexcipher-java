@@ -92,12 +92,53 @@ public final class Hooks {
 
     private static final String ALLOW = "";
     private static final ConcurrentHashMap<String, String> CACHE = new ConcurrentHashMap<String, String>();
+    private static final ConcurrentHashMap<String, Long> AUDIT_SEEN = new ConcurrentHashMap<String, Long>();
+    // -1 = not read yet, 0 = dedup disabled, >0 = window in nanoseconds.
+    private static volatile long auditDedupNs = -1L;
+
+    private static long auditWindowNs() {
+        long w = auditDedupNs;
+        if (w < 0L) {
+            w = 0L;
+            if (policyError == null) {
+                enter();
+                try {
+                    int sec = Native.auditDedupSec();
+                    if (sec > 0) w = sec * 1_000_000_000L;
+                } finally {
+                    exit();
+                }
+            }
+            auditDedupNs = w;
+        }
+        return w;
+    }
+
+    private static boolean auditDeduped(String key) {
+        long w = auditWindowNs();
+        if (w <= 0L) return false;
+        Long prev = AUDIT_SEEN.get(key);
+        return prev != null && (System.nanoTime() - prev) < w;
+    }
+
+    private static void markAuditSeen(String key) {
+        if (auditWindowNs() <= 0L) return;
+        if (AUDIT_SEEN.size() > 20000) AUDIT_SEEN.clear();
+        AUDIT_SEEN.put(key, System.nanoTime());
+    }
+
+    private static String cacheKey(int op, String alg, long a, long b, String detail) {
+        return op + "\u0000" + alg + "\u0000" + a + "\u0000" + b + "\u0000" + detail;
+    }
 
     /** {@code null} = allow; {@code "A<msg>"} audit; {@code "D<msg>"} deny. */
     static String check(int op, String alg, long a, long b, String detail) {
+        return checkKey(cacheKey(op, alg, a, b, detail), op, alg, a, b, detail);
+    }
+
+    private static String checkKey(String key, int op, String alg, long a, long b, String detail) {
         String err = policyError;
         if (err != null) return "Dno valid lexcipher policy: " + err;
-        String key = op + "\u0000" + alg + "\u0000" + a + "\u0000" + b + "\u0000" + detail;
         String r = CACHE.get(key);
         if (r == null) {
             enter();
@@ -242,8 +283,13 @@ public final class Hooks {
     /** Decide one query for a JCA / JDK call site. */
     static void enforce(int op, String alg, long a, long b, String detail, Denial denial) {
         if (inside()) return;
-        String r = check(op, alg, a, b, detail);
-        if (r == null || jdkInternal()) return;
+        String key = cacheKey(op, alg, a, b, detail);
+        String r = checkKey(key, op, alg, a, b, detail);
+        if (r == null) return;
+        boolean audit = r.charAt(0) == 'A';
+        if (audit && auditDeduped(key)) return;
+        if (jdkInternal()) return;
+        if (audit) markAuditSeen(key);
         act(r, op, alg, a, b, detail, denial, false);
     }
 
@@ -328,6 +374,60 @@ public final class Hooks {
         }
         if (keep.isEmpty()) throw new IllegalArgumentException("lexcipher: no cipher suite allowed by policy (" + denied + ")");
         return denied == null ? suites : keep.toArray(new String[0]);
+    }
+
+    /** {@code SSLSocket.startHandshake} returned: report the negotiated suite (audit only). */
+    public static void tlsSocketHandshaked(Object sock) {
+        if (inside() || !(sock instanceof javax.net.ssl.SSLSocket)) return;
+        enter();
+        javax.net.ssl.SSLSession s;
+        try {
+            s = ((javax.net.ssl.SSLSocket) sock).getSession();
+        } catch (Throwable t) {
+            return;
+        } finally {
+            exit();
+        }
+        tlsNegotiated(s);
+    }
+
+    /** {@code SSLEngine.wrap / unwrap} returned: report when a handshake finishes (audit only). */
+    public static void tlsEngineResult(Object engine, Object result) {
+        if (inside() || !(result instanceof javax.net.ssl.SSLEngineResult)) return;
+        if (((javax.net.ssl.SSLEngineResult) result).getHandshakeStatus()
+                != javax.net.ssl.SSLEngineResult.HandshakeStatus.FINISHED) {
+            return;
+        }
+        if (!(engine instanceof javax.net.ssl.SSLEngine)) return;
+        enter();
+        javax.net.ssl.SSLSession s;
+        try {
+            s = ((javax.net.ssl.SSLEngine) engine).getSession();
+        } catch (Throwable t) {
+            return;
+        } finally {
+            exit();
+        }
+        tlsNegotiated(s);
+    }
+
+    private static void tlsNegotiated(javax.net.ssl.SSLSession session) {
+        if (session == null) return;
+        String suite;
+        enter();
+        try {
+            suite = session.getCipherSuite();
+        } catch (Throwable t) {
+            return;
+        } finally {
+            exit();
+        }
+        if (suite == null || suite.isEmpty() || "SSL_NULL_WITH_NULL_NULL".equals(suite)) return;
+        String key = cacheKey(TLS_CIPHER, suite, 0, 0, "");
+        String r = checkKey(key, TLS_CIPHER, suite, 0, 0, "");
+        if (r == null || auditDeduped(key)) return;
+        markAuditSeen(key);
+        report(r, TLS_CIPHER, suite, 0, 0, "");
     }
 
     /** An SPI object constructed directly (reflection, {@code new}) instead of via a service. */
@@ -741,10 +841,14 @@ public final class Hooks {
 
     private static void bcAct(Class<?> bcClass, final String root, int op, String alg, long a, long b, String detail) {
         if (inside()) return;
-        String r = check(op, alg, a, b, detail);
+        String key = cacheKey(op, alg, a, b, detail);
+        String r = checkKey(key, op, alg, a, b, detail);
         if (r == null) return;
+        boolean audit = r.charAt(0) == 'A';
+        if (audit && auditDeduped(key)) return;
         int ctx = bcContext(root);
         if (ctx == 2) return;
+        if (audit && ctx == 0) markAuditSeen(key);
         final ClassLoader cl = bcClass.getClassLoader();
         act(r, op, alg, a, b, detail, new Denial() {
             public Throwable make(String m) {
@@ -888,18 +992,30 @@ public final class Hooks {
         bcAct(prim.getClass(), BC_PRIMITIVE, name, keyBits, 0, aead ? kind + ";aead" : kind);
     }
 
+    private static final ThreadLocal<int[]> CHACHA_POLY = new ThreadLocal<int[]>() {
+        @Override
+        protected int[] initialValue() {
+            return new int[1];
+        }
+    };
+
+    public static void enterChaChaPoly() {
+        CHACHA_POLY.get()[0]++;
+    }
+
+    public static void exitChaChaPoly() {
+        int[] d = CHACHA_POLY.get();
+        if (d[0] > 0) d[0]--;
+    }
+
     /**
      * BC's {@code ChaCha20Poly1305} keys its ChaCha engine with plain {@code ParametersWithIV},
-     * the same call as raw ChaCha20, and its Poly1305 like a standalone MAC. When the AEAD is on
-     * the stack (any package, shaded too) the engine is decided as ChaCha20-Poly1305 and the
-     * inner Poly1305 is not decided separately.
+     * the same call as raw ChaCha20, and its Poly1305 like a standalone MAC. Tracked via a
+     * thread-local depth counter incremented on {@code ChaCha20Poly1305.init/doFinal/reset} and
+     * decremented on exit (including on exception) so no stack walk is needed.
      */
     private static boolean insideChaChaPoly() {
-        for (StackTraceElement e : new Throwable().getStackTrace()) {
-            String c = e.getClassName();
-            if (c.endsWith(".crypto.modes.ChaCha20Poly1305")) return true;
-        }
-        return false;
+        return CHACHA_POLY.get()[0] > 0;
     }
 
     /** BC {@code HMac.init}: the HMAC rule (digest, key length). */

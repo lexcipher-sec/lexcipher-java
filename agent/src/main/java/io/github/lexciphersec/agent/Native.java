@@ -79,6 +79,9 @@ public final class Native {
     /** Smallest RSA key size to generate when the keygen rule is enforced, else 0. */
     static native int rsaKeygenMin();
 
+    /** Audit deduplication window in seconds (0 = disabled or no policy). */
+    static native int auditDedupSec();
+
     /** Layer 1 lines ({@code S|P|D key value}), or {@code null} without a policy. */
     static native String layer1();
 
