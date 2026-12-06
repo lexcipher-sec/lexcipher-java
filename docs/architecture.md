@@ -243,11 +243,11 @@ Three rules keep the mapping safe:
 
 | Key | When the facts are known | Check |
 |---|---|---|
-| RSA | `KeyPairGenerator.generateKeyPair`, `Signature.init*`, `Cipher.init` | `rsa.keygen` / `sign` / `verify` / `asym_cipher`: bits, exponent, padding, digest |
+| RSA | `KeyPairGenerator.generateKeyPair`, `Signature.init*` (and `update`/`sign`/`verify` for `RSASSA-PSS` parameters), `Cipher.init` | `rsa.keygen` / `sign` / `verify` / `asym_cipher`: bits, exponent, padding, digest |
 | EC | the key's curve, identified by OID, by group order (`n:<hex>`) or by name | `ec.*`: curve allowed for this operation |
 | Symmetric | `Cipher.init` key length | the cipher entry for that size (`AES-128-*` vs `AES-256-*`, `DES-EDE` vs `DES-EDE3`) |
 | HMAC | `Mac.init` key length | `hmac`: digest size, key length |
-| PBKDF2 | `generateSecret(PBEKeySpec)` | `pbkdf2`: iterations, salt length, PRF |
+| PBKDF2 | `generateSecret(PBEKeySpec)` and `Cipher.init` (`PBEParameterSpec` / `AlgorithmParameters`) | `pbkdf2`: iterations, salt length, PRF |
 
 Sizes are checked on the **generated key pair**, not only on `initialize`: Bouncy Castle's
 JCA generators run a default RSA-2048 initialisation in their constructor, before the

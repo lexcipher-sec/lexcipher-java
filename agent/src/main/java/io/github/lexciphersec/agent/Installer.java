@@ -228,7 +228,11 @@ public final class Installer {
         b = b.type(named("javax.crypto.Cipher")).transform(t(new Visit() {
             public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
                 return x.visit(Advice.to(Advices.CipherInit.class, loc)
-                        .on(named("init").and(takesArgument(0, int.class)).and(not(takesArguments(1)))));
+                        .on(named("init").and(takesArgument(0, int.class)).and(not(takesArguments(1)))))
+                    .visit(Advice.to(Advices.CipherInitParams.class, loc)
+                        .on(named("init").and(takesArgument(0, int.class))
+                            .and(takesArgument(2, java.security.spec.AlgorithmParameterSpec.class)
+                                .or(takesArgument(2, java.security.AlgorithmParameters.class)))));
             }
         }));
         b = b.type(namedOneOf("java.security.MessageDigest", "java.security.Signature", "java.security.KeyPairGenerator",
@@ -261,7 +265,9 @@ public final class Installer {
         b = b.type(named("java.security.Signature")).transform(t(new Visit() {
             public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
                 return x.visit(Advice.to(Advices.SignatureInitSign.class, loc).on(named("initSign")))
-                    .visit(Advice.to(Advices.SignatureInitVerify.class, loc).on(named("initVerify")));
+                    .visit(Advice.to(Advices.SignatureInitVerify.class, loc).on(named("initVerify")))
+                    .visit(Advice.to(Advices.SignatureSetParameter.class, loc).on(named("setParameter")))
+                    .visit(Advice.to(Advices.SignatureUse.class, loc).on(namedOneOf("update", "sign", "verify")));
             }
         }));
         // x509.chain_signature: every validated or built certificate path (TLS included).

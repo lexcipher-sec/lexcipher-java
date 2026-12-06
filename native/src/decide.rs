@@ -424,6 +424,9 @@ fn registry_mode(tail: &str) -> &str {
 /// permissive matching registry entry decides (the engine may serve any of them).
 fn cipher(p: &Payload, alg: &str, key_bits: i64, init: bool, aead: bool) -> Decision {
     let u = norm(alg);
+    if u.starts_with("PBEWITH") || u.starts_with("BROKENPBE") || u.starts_with("OLDPBE") {
+        return pbe(p, alg);
+    }
     if is_oid(&u) {
         let f = find(&[AlgClass::Cipher, AlgClass::Skeymgmt], &u);
         return found(p, f, AlgClass::Cipher, alg);
