@@ -404,6 +404,15 @@ public class Suite {
             return n + c.doFinal(out, n);
         });
         t("BC ChaCha7539Engine (raw ChaCha20)", strict(D), () -> { new ChaCha7539Engine().init(true, new ParametersWithIV(new KeyParameter(new byte[32]), new byte[12])); return null; });
+        t("BC ChaCha7539Engine after ChaCha20Poly1305.init throws", strict(D), () -> {
+            try {
+                new org.bouncycastle.crypto.modes.ChaCha20Poly1305().init(true, new KeyParameter(new byte[32]));
+            } catch (IllegalArgumentException ignored) {
+                // missing IV: counter must still be decremented on throw
+            }
+            new ChaCha7539Engine().init(true, new ParametersWithIV(new KeyParameter(new byte[32]), new byte[12]));
+            return null;
+        });
         t("  ... SipHash", strict(D), () -> { new SipHash().init(new KeyParameter(new byte[16])); return null; });
         t("  ... GOST3412_2015Engine", strict(D), () -> { new GOST3412_2015Engine().init(true, new KeyParameter(new byte[32])); return null; });
 

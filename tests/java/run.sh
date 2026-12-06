@@ -92,7 +92,9 @@ strict        TLS_RSA_WITH_AES_256_GCM_SHA384       REFUSED
 strict-dh3072 TLS_DHE_RSA_WITH_AES_256_GCM_SHA384   NEGOTIATED
 strict-dh3072 TLS_DHE_RSA_WITH_AES_256_GCM_SHA384   NEGOTIATED -Djdk.tls.namedGroups=x25519,secp256r1
 strict-dh3072 TLS_DHE_RSA_WITH_AES_256_GCM_SHA384   REFUSED    -Djdk.tls.namedGroups=x25519,secp256r1 -Djdk.tls.ephemeralDHKeySize=2048
+audit         TLS_DHE_RSA_WITH_AES_256_GCM_SHA384   NEGOTIATED
 PROBES
+    grep -q '"op":"java-tls"' "$W/stderr-$v-probe.txt" || { echo "no java-tls audit event for DHE under audit"; fail=1; }
   fi
 done
 # Alpine: a library that cannot load must say why (wrong libc build, missing libgcc).

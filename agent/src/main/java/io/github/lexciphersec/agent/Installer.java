@@ -262,6 +262,19 @@ public final class Installer {
                     .on(named("setEnabledCipherSuites").and(takesArguments(String[].class)).and(not(isAbstract()))));
             }
         }));
+        // Post-handshake negotiated cipher suite reporting (audit events only).
+        b = b.type(hasSuperType(named("javax.net.ssl.SSLSocket")).and(not(isAbstract()))).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.TlsSocketHandshake.class, loc)
+                    .on(named("startHandshake").and(takesArguments(0)).and(not(isAbstract()))));
+            }
+        }));
+        b = b.type(hasSuperType(named("javax.net.ssl.SSLEngine")).and(not(isAbstract()))).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.TlsEngineHandshake.class, loc)
+                    .on(namedOneOf("wrap", "unwrap").and(not(isAbstract()))));
+            }
+        }));
         b = b.type(named("java.security.Signature")).transform(t(new Visit() {
             public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
                 return x.visit(Advice.to(Advices.SignatureInitSign.class, loc).on(named("initSign")))
@@ -351,6 +364,13 @@ public final class Installer {
             public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
                 DynamicType.Builder<?> y = x.visit(Advice.to(Advices.BcKeyPair.class, loc).on(named("generateKeyPair").and(takesArguments(0))));
                 return y.visit(Advice.to(Advices.BcUpgrade.class, loc).on(named("init").and(takesArguments(1))));
+            }
+        }));
+        b = b.type(nameEndsWith(".crypto.modes.ChaCha20Poly1305")).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.BcChaChaPoly.class, loc)
+                    .on(named("init").and(takesArguments(2)).and(takesArgument(0, boolean.class))
+                        .or(named("doFinal")).or(named("reset"))));
             }
         }));
         return b;
