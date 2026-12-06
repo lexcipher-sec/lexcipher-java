@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "lexcipher-jni"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "jni",
  "lexcipher-format",

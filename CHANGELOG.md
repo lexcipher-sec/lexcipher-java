@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0-alpha.5] - 2026-12-06
+
 ### Fixed
 
 - TLS 1.2: DHE suites were negotiated under a policy that denies DH. JSSE does that DH itself
@@ -13,7 +15,40 @@ All notable changes to this project are documented here. The format follows
   FFDHE group. Layer 1 now adds `DHE` to `jdk.tls.disabledAlgorithms` when the tables deny DH or
   the enforced TLS groups contain no `ffdhe*` group. With `ffdhe*` groups it adds
   `DH keySize < <smallest group>` and sets `jdk.tls.ephemeralDHKeySize`, so the groups also bound
-  the DH size of a server that falls back to its own parameters (#27).
+  the DH size of a server that falls back to its own parameters (#26, #27).
+- Caller exemption (`Hooks.jdkInternal()`): now verifies actual JDK ownership in addition to the
+  internal package prefix — boot/platform class loader and a `java.*`/`jdk.*` module on Java 9+
+  (excluding classpath `com.sun.*` libraries such as `com.sun.mail.*` / `com.sun.xml.wss.*` and
+  `-Xbootclasspath/a:` classes in the unnamed module), and extension class loader lookup on
+  Java 8. JDK XMLDSig packages (`javax.xml.crypto.*`,
+  `com.sun.org.apache.xml.internal.security.*`, `org.jcp.xml.dsig.internal.*`) are treated as
+  plumbing so the calling application decides. Also ignores `sun.net.*` in Byte Buddy to avoid
+  `ClassCircularityError` on `sun/net/www/protocol/jrt/Handler` (#28, #27).
+- `RSASSA-PSS` digest enforcement: reads `PSSParameterSpec#getDigestAlgorithm()` once per init or
+  `setParameter` on the first `update`/`sign`/`verify`, supporting both parameter orders and
+  catching Bouncy Castle's default `SHA-1`; fails closed with `SignatureException` when PSS
+  parameters cannot be read (#29, #27).
+- PBE `Cipher.init`: hooks `AlgorithmParameterSpec` and `AlgorithmParameters` overloads to enforce
+  `pbkdf2` iterations, salt length, and PRF on `PBEWithHmac*And*` ciphers, and routes `PBEWith*`
+  through `pbe()` in `Op::Cipher` so compliant PBE ciphers are allowed (#29, #27).
+- Java 8 `TLS_RSA_WITH_*` key-transport suites: Layer 1 lists `TLS_RSA_WITH_*` suites explicitly
+  in `jdk.tls.disabledAlgorithms` when `asym_ciphers` denies `RSA` or enforced `rsa.asym_cipher`
+  excludes `pkcs1`, without affecting `ECDHE_RSA` / `DHE_RSA` or RSA certificates (#31, #27).
+
+### Added
+
+- Post-handshake TLS cipher-suite audit reporting on `SSLSocket.startHandshake` and
+  `SSLEngine.wrap`/`unwrap` (`HandshakeStatus.FINISHED`), so default JSSE suites (such as DHE
+  under `audit`) produce `java-tls` audit events (#30, #27).
+
+### Changed
+
+- Audit fast path: deduplicates audited (`'A'`) decisions in Java within `audit.dedup_window_sec`
+  before walking the stack or crossing JNI, and replaces the Bouncy Castle `ChaCha20Poly1305`
+  stack walk with a thread-local depth counter decremented unconditionally on throw (#30, #27).
+- Documentation (`docs/architecture.md`): updated JDK-internal caller rules, `RSASSA-PSS` and PBE
+  `Cipher.init` hooks, Layer 1 `TLS_RSA_WITH_*` handling, Java 8u261+ support bounds, and format
+  v3 limits (#28, #29, #31).
 
 ## [0.1.0-alpha.4] - 2026-12-05
 
@@ -125,7 +160,8 @@ installable package yet.
 
 - `p384` 0.14: avoids `crypto-bigint` 0.5 (RUSTSEC-2026-0387).
 
-[Unreleased]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.4...HEAD
+[Unreleased]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.5...HEAD
+[0.1.0-alpha.5]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.4...v0.1.0-alpha.5
 [0.1.0-alpha.4]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.3...v0.1.0-alpha.4
 [0.1.0-alpha.3]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.2...v0.1.0-alpha.3
 [0.1.0-alpha.2]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.1...v0.1.0-alpha.2
