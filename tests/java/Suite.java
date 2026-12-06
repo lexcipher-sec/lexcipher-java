@@ -92,6 +92,38 @@ public class Suite {
         return "signed";
     }
 
+    private static KeyPair RSA3072;
+
+    static KeyPair rsa3072() throws Exception {
+        if (RSA3072 == null) RSA3072 = rsaGen("SunRsaSign", 3072);
+        return RSA3072;
+    }
+
+    static byte[] pssSign(String prov, PSSParameterSpec spec, boolean paramFirst) throws Exception {
+        PrivateKey k = rsa3072().getPrivate();
+        Signature s = Signature.getInstance("RSASSA-PSS", prov);
+        if (paramFirst && spec != null) s.setParameter(spec);
+        s.initSign(k);
+        if (!paramFirst && spec != null) s.setParameter(spec);
+        s.update((byte) 1);
+        return s.sign();
+    }
+
+    static byte[] pbeCipher(int iterations, int saltLen, boolean viaAlgParams) throws Exception {
+        SecretKey k = SecretKeyFactory.getInstance("PBEWithHmacSHA256AndAES_128")
+            .generateSecret(new PBEKeySpec("p".toCharArray()));
+        PBEParameterSpec spec = new PBEParameterSpec(new byte[saltLen], iterations, new IvParameterSpec(new byte[16]));
+        Cipher c = Cipher.getInstance("PBEWithHmacSHA256AndAES_128");
+        if (viaAlgParams) {
+            AlgorithmParameters ap = AlgorithmParameters.getInstance("PBEWithHmacSHA256AndAES_128");
+            ap.init(spec);
+            c.init(Cipher.ENCRYPT_MODE, k, ap);
+        } else {
+            c.init(Cipher.ENCRYPT_MODE, k, spec);
+        }
+        return c.doFinal(new byte[1]);
+    }
+
     static Object spi(String type, String alg) throws Exception {
         for (Provider p : Security.getProviders()) {
             Provider.Service s = p.getService(type, alg);
@@ -289,6 +321,10 @@ public class Suite {
         t("KeyAgreement DH", strict(D), () -> KeyAgreement.getInstance("DH"));
         t("SecretKeyFactory PBKDF2WithHmacSHA256, 600000 iterations", OK, () -> SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(new PBEKeySpec("p".toCharArray(), new byte[16], 600000, 256)));
         t("SecretKeyFactory PBKDF2WithHmacSHA256, 1 iteration", strict(D), () -> SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(new PBEKeySpec("p".toCharArray(), new byte[16], 1, 256)));
+        t("Cipher PBEWithHmacSHA256AndAES_128, PBEParameterSpec 100000", OK, () -> pbeCipher(100000, 16, false));
+        t("Cipher PBEWithHmacSHA256AndAES_128, PBEParameterSpec 1 iter", strict(D), () -> pbeCipher(1, 16, false));
+        t("Cipher PBEWithHmacSHA256AndAES_128, PBEParameterSpec 4B salt", strict(D), () -> pbeCipher(100000, 4, false));
+        t("Cipher PBEWithHmacSHA256AndAES_128, AlgorithmParameters 1 it", strict(D), () -> pbeCipher(1, 16, true));
         // Strict: DESede denied, SHA-1 only audited. The refusal must name both parts.
         t("PBEWithSHA1AndDESede: denial also reports the audited SHA-1", OK, () -> {
             try {
@@ -388,6 +424,21 @@ public class Suite {
             () -> strong(KeyPairGenerator.getInstance("RSA", "BC").genKeyPair()));
         t("RSA-OAEP SHA-256 (BC), RSA-3072", OK, () -> { Cipher c = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding", "BC"); c.init(Cipher.ENCRYPT_MODE, rsaGen("BC", 3072).getPublic()); return c.doFinal(new byte[1]); });
         t("Signature SHA256withECDSA (BC), P-256", OK, () -> { KeyPairGenerator g = KeyPairGenerator.getInstance("EC", "BC"); g.initialize(new ECGenParameterSpec("P-256")); Signature s = Signature.getInstance("SHA256withECDSA", "BC"); s.initSign(g.generateKeyPair().getPrivate()); s.update((byte) 1); return s.sign(); });
+
+        System.out.println("-- RSASSA-PSS digests (rsa.sign.digests)");
+        PSSParameterSpec pss256 = new PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 32, 1);
+        PSSParameterSpec pss1 = new PSSParameterSpec("SHA-1", "MGF1", MGF1ParameterSpec.SHA1, 20, 1);
+        t("RSASSA-PSS (BC): setParameter(SHA-256) then initSign", OK, () -> pssSign("BC", pss256, true));
+        t("RSASSA-PSS (BC): initSign then setParameter(SHA-256)", OK, () -> pssSign("BC", pss256, false));
+        t("RSASSA-PSS (BC): setParameter(SHA-1) then initSign", strict(D), () -> pssSign("BC", pss1, true));
+        t("RSASSA-PSS (BC): initSign then setParameter(SHA-1)", strict(D), () -> pssSign("BC", pss1, false));
+        t("RSASSA-PSS (BC): default parameters (SHA-1)", strict(D), () -> pssSign("BC", null, false));
+        if (javaFeature() >= 11) {
+            t("RSASSA-PSS (SunRsaSign): setParameter(SHA-256) then initSign", OK, () -> pssSign("SunRsaSign", pss256, true));
+            t("RSASSA-PSS (SunRsaSign): initSign then setParameter(SHA-256)", OK, () -> pssSign("SunRsaSign", pss256, false));
+            t("RSASSA-PSS (SunRsaSign): setParameter(SHA-1) then initSign", strict(D), () -> pssSign("SunRsaSign", pss1, true));
+            t("RSASSA-PSS (SunRsaSign): initSign then setParameter(SHA-1)", strict(D), () -> pssSign("SunRsaSign", pss1, false));
+        }
 
         System.out.println("-- EC digests (ec.sign.digests)");
         t("Signature SHA384withECDSA initSign, P-256", OK, () -> { KeyPairGenerator g = KeyPairGenerator.getInstance("EC"); g.initialize(new ECGenParameterSpec("secp256r1")); Signature s = Signature.getInstance("SHA384withECDSA"); s.initSign(g.generateKeyPair().getPrivate()); s.update((byte) 1); return s.sign(); });

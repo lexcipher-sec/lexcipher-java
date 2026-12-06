@@ -66,6 +66,13 @@ final class Advices {
         }
     }
 
+    static final class CipherInitParams {
+        @Advice.OnMethodEnter
+        static void enter(@Advice.This Object c, @Advice.Argument(2) Object params) {
+            Hooks.cipherInitParams(c, params);
+        }
+    }
+
     static final class SignatureInitSign {
         @Advice.OnMethodEnter
         static void enter(@Advice.This Object s, @Advice.Argument(0) Object key) {
@@ -77,6 +84,20 @@ final class Advices {
         @Advice.OnMethodEnter
         static void enter(@Advice.This Object s, @Advice.Argument(0) Object key) {
             Hooks.signatureInit(s, false, key);
+        }
+    }
+
+    static final class SignatureSetParameter {
+        @Advice.OnMethodEnter
+        static void enter(@Advice.This Object s) {
+            Hooks.signatureSetParameter(s);
+        }
+    }
+
+    static final class SignatureUse {
+        @Advice.OnMethodEnter
+        static void enter(@Advice.This Object s) {
+            Hooks.signatureUse(s);
         }
     }
 

@@ -14,6 +14,7 @@ import java.security.ProviderException;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Security;
+import java.security.SignatureException;
 import java.security.AlgorithmParameters;
 import java.security.cert.CertPath;
 import java.security.cert.CertPathBuilderException;
@@ -29,12 +30,14 @@ import java.security.interfaces.RSAPublicKey;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.RSAKeyGenParameterSpec;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -230,6 +233,11 @@ public final class Hooks {
             return new SecurityException(m);
         }
     };
+    static final Denial SIGNATURE_EX = new Denial() {
+        public Throwable make(String m) {
+            return new SignatureException(m);
+        }
+    };
 
     /** Decide one query for a JCA / JDK call site. */
     static void enforce(int op, String alg, long a, long b, String detail, Denial denial) {
@@ -372,6 +380,66 @@ public final class Hooks {
         }
     }
 
+    /** {@code Cipher.init(opmode, key, AlgorithmParameterSpec|AlgorithmParameters[, SecureRandom])}: PBE iterations & salt. */
+    public static void cipherInitParams(Object cipher, Object params) {
+        if (inside() || params == null) return;
+        String t = ((javax.crypto.Cipher) cipher).getAlgorithm();
+        String prf = pbePrf(t);
+        if (prf == null) prf = pbePrf(Names.transformation(t));
+        if (prf == null) return;
+        javax.crypto.spec.PBEParameterSpec p = null;
+        if (params instanceof javax.crypto.spec.PBEParameterSpec) {
+            p = (javax.crypto.spec.PBEParameterSpec) params;
+        } else if (params instanceof AlgorithmParameters) {
+            enter();
+            try {
+                p = ((AlgorithmParameters) params).getParameterSpec(javax.crypto.spec.PBEParameterSpec.class);
+            } catch (Throwable ignored) {
+                // not PBE parameters
+            } finally {
+                exit();
+            }
+        }
+        if (p == null) return;
+        byte[] salt = p.getSalt();
+        enforce(PBKDF2, prf, p.getIterationCount(), salt == null ? -1 : salt.length, "", INVALID_PARAM);
+    }
+
+    private static final class PssState {
+        final boolean sign;
+        final int bits;
+        final long exp;
+        volatile boolean checked;
+
+        PssState(boolean sign, int bits, long exp) {
+            this.sign = sign;
+            this.bits = bits;
+            this.exp = exp;
+        }
+    }
+
+    private static final Map<Object, PssState> PSS = Collections.synchronizedMap(new WeakHashMap<Object, PssState>());
+    private static volatile boolean pssSeen;
+
+    private static boolean isDeferredPss(String alg) {
+        if (sigDigest(alg) != null) return false;
+        String u = alg.toUpperCase(Locale.ROOT);
+        return u.contains("PSS") || "1.2.840.113549.1.1.10".equals(alg);
+    }
+
+    private static String pssDigest(java.security.Signature sig) {
+        enter();
+        try {
+            AlgorithmParameters ap = sig.getParameters();
+            if (ap == null) return null;
+            return ap.getParameterSpec(PSSParameterSpec.class).getDigestAlgorithm();
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            exit();
+        }
+    }
+
     /** {@code Signature.initSign / initVerify}. */
     public static void signatureInit(Object sig, boolean sign, Object keyOrCert) {
         if (inside()) return;
@@ -380,13 +448,48 @@ public final class Hooks {
         String purpose = sign ? "SIGNING" : "VERIFYING";
         if (key instanceof RSAKey) {
             String d = sigDigest(alg);
-            String detail = purpose + ";pad=" + (alg.toUpperCase(Locale.ROOT).contains("PSS") ? "PSS" : "PKCS1")
-                + (d == null ? "" : ";md=" + d);
-            enforce(RSA, "RSA", bits(((RSAKey) key).getModulus()), rsaExponent(key), detail, INVALID_KEY);
+            boolean deferred = isDeferredPss(alg);
+            boolean pss = deferred || alg.toUpperCase(Locale.ROOT).contains("PSS");
+            int b = bits(((RSAKey) key).getModulus());
+            long exp = rsaExponent(key);
+            String detail = purpose + ";pad=" + (pss ? "PSS" : "PKCS1") + (d == null ? "" : ";md=" + d);
+            enforce(RSA, "RSA", b, exp, detail, INVALID_KEY);
+            if (deferred) {
+                PSS.put(sig, new PssState(sign, b, exp));
+                pssSeen = true;
+            }
         } else if (key instanceof ECKey) {
             String d = sigDigest(alg);
             enforce(EC, curve((ECKey) key), 0, 0, purpose + (d == null ? "" : ";md=" + d), INVALID_KEY);
         }
+    }
+
+    /** {@code Signature.setParameter}: re-arm RSASSA-PSS digest check on next use. */
+    public static void signatureSetParameter(Object sig) {
+        if (!pssSeen || inside()) return;
+        PssState st = PSS.get(sig);
+        if (st != null) st.checked = false;
+    }
+
+    /**
+     * {@code Signature.update / sign / verify}: for {@code RSASSA-PSS}, the digest comes from
+     * {@code PSSParameterSpec} and may be set before or after {@code initSign}/{@code initVerify}.
+     * Check it once per init or {@code setParameter} when data is processed; fail closed if the
+     * parameters cannot be read.
+     */
+    public static void signatureUse(Object sig) {
+        if (!pssSeen || inside()) return;
+        PssState st = PSS.get(sig);
+        if (st == null || st.checked) return;
+        String md = pssDigest((java.security.Signature) sig);
+        String purpose = st.sign ? "SIGNING" : "VERIFYING";
+        if (md == null || md.isEmpty()) {
+            enforce(JCA, "RSASSA-PSS-UNKNOWN-DIGEST", 0, 0, "MessageDigest", SIGNATURE_EX);
+        } else {
+            enforce(RSA, "RSA", st.bits, st.exp, purpose + ";pad=PSS;md=" + md, SIGNATURE_EX);
+            enforce(JCA, md, 0, 0, "MessageDigest", SIGNATURE_EX);
+        }
+        st.checked = true;
     }
 
     // ------------------------------------------------------------------ X.509 chains
@@ -472,15 +575,21 @@ public final class Hooks {
         if (key instanceof ECKey) enforce(EC, curve((ECKey) key), 0, 0, "AGREEMENT", INVALID_KEY);
     }
 
+    private static String pbePrf(String alg) {
+        if (alg == null) return null;
+        String u = alg.toUpperCase(Locale.ROOT);
+        if (u.startsWith("PBKDF2WITH")) return alg.substring(10);
+        if (u.startsWith("PBEWITHHMAC") && u.indexOf("AND", 11) > 11) {
+            return alg.substring(7, u.indexOf("AND", 11));
+        }
+        return null;
+    }
+
     /** {@code SecretKeyFactory.generateSecret(spec)}: PBKDF2 iterations, salt and PRF. */
     public static void secretKeyFactory(Object skf, Object spec) {
         if (inside() || !(spec instanceof javax.crypto.spec.PBEKeySpec)) return;
-        String alg = ((javax.crypto.SecretKeyFactory) skf).getAlgorithm();
-        String u = alg.toUpperCase(Locale.ROOT);
-        String prf;
-        if (u.startsWith("PBKDF2WITH")) prf = alg.substring(10);
-        else if (u.startsWith("PBEWITHHMAC") && u.indexOf("AND") > 11) prf = alg.substring(7, u.indexOf("AND", 11));
-        else return;
+        String prf = pbePrf(((javax.crypto.SecretKeyFactory) skf).getAlgorithm());
+        if (prf == null) return;
         javax.crypto.spec.PBEKeySpec p = (javax.crypto.spec.PBEKeySpec) spec;
         if (p.getIterationCount() <= 0) return; // given later, with the cipher parameters
         byte[] salt = p.getSalt();
