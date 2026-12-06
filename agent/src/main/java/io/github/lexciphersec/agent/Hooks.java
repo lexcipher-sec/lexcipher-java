@@ -141,7 +141,7 @@ public final class Hooks {
         }
         STE_LOADER = loader;
         STE_MODULE = module;
-        ClassLoader sys = ClassLoader.getSystemClassLoader();
+        ClassLoader sys = module == null ? ClassLoader.getSystemClassLoader() : null;
         EXT_LOADER = sys != null ? sys.getParent() : null;
     }
 
