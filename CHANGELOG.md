@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- TLS 1.2: DHE suites were negotiated under a policy that denies DH. JSSE does that DH itself
+  (exempt from the hooks as JDK-internal) and keeps DHE suites when `jdk.tls.namedGroups` has no
+  FFDHE group. Layer 1 now adds `DHE` to `jdk.tls.disabledAlgorithms` when the tables deny DH or
+  the enforced TLS groups contain no `ffdhe*` group. With `ffdhe*` groups it adds
+  `DH keySize < <smallest group>` and sets `jdk.tls.ephemeralDHKeySize`, so the groups also bound
+  the DH size of a server that falls back to its own parameters (#27).
+
 ## [0.1.0-alpha.4] - 2026-12-05
 
 ### Changed

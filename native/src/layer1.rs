@@ -80,6 +80,37 @@ fn chain_entries(p: &Payload, already: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Finite-field DH in TLS (DHE suites; FFDHE groups in TLS 1.3 are already covered by
+/// `jdk.tls.namedGroups`).
+///
+/// JSSE does its DH itself, so the hooks treat it as JDK-internal, and it keeps DHE suites
+/// even when `jdk.tls.namedGroups` has no FFDHE group (`NamedGroup.isActivatable`: "the
+/// non-FFDHE compatible mode ... is allowed"), with parameters of its own. A DHE server also
+/// falls back to its own parameters (`jdk.tls.ephemeralDHKeySize`, 2048 bits by default) when
+/// the client offers no FFDHE group. So:
+/// * DH denied by the tables: `DHE` removes every DHE suite;
+/// * `tls` enforced, groups listed, none of them `ffdhe*`: no DH group is allowed, `DHE` too;
+/// * `tls` enforced with `ffdhe*` groups: `DH keySize < <smallest>`, and the server's own
+///   parameters default to that size.
+///
+/// Returns the `jdk.tls.disabledAlgorithms` entry and the `jdk.tls.ephemeralDHKeySize`.
+fn dhe(p: &Payload) -> (Option<String>, Option<u32>) {
+    if denied(p, AlgClass::KeyExch, "DH") || denied(p, AlgClass::Keymgmt, "DH") {
+        return (Some("DHE".into()), None);
+    }
+    if !enforced(p.tls.mode) || p.tls.groups.is_empty() {
+        return (None, None);
+    }
+    let smallest = registry::in_class(AlgClass::TlsGroup)
+        .filter(|d| p.tls.groups.contains(d.idx))
+        .filter_map(|d| d.canonical().strip_prefix("ffdhe")?.parse::<u32>().ok())
+        .min();
+    match smallest {
+        None => (Some("DHE".into()), None),
+        Some(bits) => (Some(format!("DH keySize < {bits}")), Some(bits)),
+    }
+}
+
 /// OpenSSL TLS signature-scheme names that the JDK spells differently.
 fn java_sigalg(n: &str) -> &str {
     match n {
@@ -121,6 +152,8 @@ pub fn render(p: &Payload) -> String {
             tls.push(tok.to_string());
         }
     }
+    let (dhe_entry, dhe_bits) = dhe(p);
+    tls.extend(dhe_entry);
     if !tls.is_empty() {
         out += &format!("S jdk.tls.disabledAlgorithms {}\n", tls.join(","));
     }
@@ -164,6 +197,9 @@ pub fn render(p: &Payload) -> String {
             "D jdk.security.defaultKeySize RSA:{0},RSASSA-PSS:{0}\n",
             keygen.min_bits.get()
         );
+    }
+    if let Some(bits) = dhe_bits {
+        out += &format!("D jdk.tls.ephemeralDHKeySize {bits}\n");
     }
     out
 }

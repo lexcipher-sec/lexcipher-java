@@ -164,7 +164,7 @@ whatever provider or API the application uses.
 | Cipher keys | `Cipher.init` | key size and the mode actually used (`getInstance("AES")` means ECB) |
 | Signature keys | `Signature.initSign` / `initVerify` | RSA modulus size, EC curve |
 | MAC keys | `Mac.init` | HMAC key length |
-| Key agreement | `KeyAgreement.init` | EC curve, DH size |
+| Key agreement | `KeyAgreement.init` | EC curve (DH: allowed or not, by the tables; see § 4.6 for TLS) |
 | PBKDF2 | `SecretKeyFactory.generateSecret(PBEKeySpec)` | iterations, salt length, PRF |
 | Key pairs | `KeyPairGenerator.initialize` / `generateKeyPair` | size and curve of the key actually generated |
 | TLS cipher suites | `setEnabledCipherSuites` on every `SSLSocket` / `SSLServerSocket` / `SSLEngine`, `SSLParameters.setCipherSuites` | each suite by its parts (key exchange, signature, cipher, MAC); denied suites are removed from the list, audited ones reported; an empty result fails the call |
@@ -273,6 +273,14 @@ so the JDK's TLS and certificate path validation follow it natively. Only `deny`
   `jdk.tls.{client,server}.protocols`: the policy's lists, intersected with a value the
   application already set;
 - `jdk.security.defaultKeySize`: the RSA keygen minimum, unless the application set it;
+- finite-field DH in TLS 1.2 (DHE suites). JSSE does this DH itself, so the hooks treat it as
+  JDK-internal, and it keeps DHE suites when `jdk.tls.namedGroups` has no FFDHE group
+  ("non-FFDHE compatible mode", with parameters of its own). Layer 1 therefore adds `DHE` to
+  `jdk.tls.disabledAlgorithms` when the tables deny DH, or when the enforced `tls.groups` has
+  no `ffdhe*` group. With `ffdhe*` groups it adds `DH keySize < <smallest group>` and sets
+  `jdk.tls.ephemeralDHKeySize` to that size (unless the application set it), because a DHE
+  server falls back to its own parameters when the client offers no FFDHE group. Outside TLS
+  the policy has no DH size rule: DH is allowed or denied as a whole;
 - `x509.chain_signature` (enforce): each digest outside the allowed set, as a
   `jdk.certpath.disabledAlgorithms` entry **scoped to TLS certificate paths**:
   `SHA256 usage TLSServer TLSClient`. A bare `SHA256` would also remove SHA-256 handshake

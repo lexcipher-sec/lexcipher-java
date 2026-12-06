@@ -183,3 +183,76 @@ fn layer1_chain_signature_is_scoped_to_tls_certificate_paths() {
         assert!(!o.contains("usage TLSServer"), "{o}");
     }
 }
+
+#[test]
+fn layer1_dhe_follows_the_dh_tables_and_the_ffdhe_groups() {
+    let tls_line = |out: &str| -> String {
+        out.lines()
+            .find(|l| l.starts_with("S jdk.tls.disabledAlgorithms "))
+            .unwrap_or("")
+            .to_owned()
+    };
+    let has = |line: &str, tok: &str| {
+        line.trim_start_matches("S jdk.tls.disabledAlgorithms ")
+            .split(',')
+            .any(|t| t == tok)
+    };
+    let dh_allowed = || {
+        builder()
+            .alg(AlgClass::Keymgmt, "DH", AlgMode::Allow)
+            .unwrap()
+            .alg(AlgClass::KeyExch, "DH", AlgMode::Allow)
+            .unwrap()
+    };
+    let groups = |names: &[&str]| set(AlgClass::TlsGroup, names);
+    let sigalgs = || set(AlgClass::TlsSigalg, &["ecdsa_secp256r1_sha256"]);
+
+    // DH denied by the tables (default deny): every DHE suite goes, whatever the TLS rule.
+    let out = layer1::render(builder().payload());
+    assert!(has(&tls_line(&out), "DHE"), "{out}");
+    assert!(!out.contains("ephemeralDHKeySize"), "{out}");
+
+    // DH allowed, TLS rule off: nothing added (the JDK's own DH limits apply).
+    let out = layer1::render(dh_allowed().payload());
+    assert!(!tls_line(&out).contains("DH"), "{out}");
+
+    // DH allowed, enforced groups without ffdhe*: JSSE's non-FFDHE fallback is closed.
+    let out = layer1::render(
+        dh_allowed()
+            .tls(
+                groups(&["x25519", "secp256r1"]),
+                sigalgs(),
+                12,
+                RuleMode::Enforce,
+            )
+            .payload(),
+    );
+    assert!(has(&tls_line(&out), "DHE"), "{out}");
+
+    // DH allowed, ffdhe3072 and ffdhe4096: DHE stays, from 3072 bits, server parameters too.
+    let out = layer1::render(
+        dh_allowed()
+            .tls(
+                groups(&["x25519", "ffdhe4096", "ffdhe3072"]),
+                sigalgs(),
+                12,
+                RuleMode::Enforce,
+            )
+            .payload(),
+    );
+    let tls = tls_line(&out);
+    assert!(has(&tls, "DH keySize < 3072") && !has(&tls, "DHE"), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l == "D jdk.tls.ephemeralDHKeySize 3072"),
+        "{out}"
+    );
+
+    // TLS rule in audit: the JDK cannot audit, so no DH size limit from the groups.
+    let out = layer1::render(
+        dh_allowed()
+            .tls(groups(&["ffdhe3072"]), sigalgs(), 12, RuleMode::Audit)
+            .payload(),
+    );
+    assert!(!tls_line(&out).contains("DH"), "{out}");
+}

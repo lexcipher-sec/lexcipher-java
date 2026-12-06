@@ -241,8 +241,9 @@ public final class Hooks {
     /**
      * Cipher suites the application enables itself ({@code setEnabledCipherSuites} on a socket,
      * server socket or engine; {@code SSLParameters.setCipherSuites}). Denied suites are
-     * removed, audited ones stay and are reported. Layer 1 already keeps denied suites out of
-     * every handshake; this makes the choice visible where the application makes it. If no
+     * removed, audited ones stay and are reported. Layer 1 keeps denied protocol versions, bulk
+     * ciphers, digests and finite-field DH (DHE) out of every handshake, including the JDK's
+     * default suites; this makes the choice visible where the application makes it. If no
      * suite is left the call fails, as it would for a list of unsupported suites.
      */
     public static String[] tlsSuites(String[] suites) {

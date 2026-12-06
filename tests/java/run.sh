@@ -35,11 +35,11 @@ image() {
 cp "$LIB" "$W/liblexcipher_jni.so"
 cp agent/target/lexcipher-agent.jar "$W/"
 [ -f "$W/bcprov.jar" ] || tools/inventory/fetch-bc.sh "$BC" "$W/bcprov.jar"
-for p in strict audit; do
+for p in strict audit strict-dh3072; do
   lexcipherctl build "tests/policies/$p.yaml" --out "$W/$p.bin" --sign-key tests/keys/TEST-ONLY-policy-signing.pem >/dev/null
 done
 lexcipherctl build tests/policies/strict.yaml --out "$W/wrongkey.bin" --sign-key tests/keys/TEST-ONLY-wrong-key.pem >/dev/null
-chmod 0644 "$W"/strict.bin "$W"/audit.bin "$W"/wrongkey.bin  # not kc-audit.bin (root-owned)
+chmod 0644 "$W"/strict.bin "$W"/audit.bin "$W"/strict-dh3072.bin "$W"/wrongkey.bin  # not kc-audit.bin (root-owned)
 
 run() { # <image> <java> <policy.bin> <suite mode> [extra java options]
   local img=$1 v=$2 pol=$3 mode=$4; shift 4
@@ -72,17 +72,24 @@ for v in $VERSIONS; do
   printf '== Temurin %-3s audit events: %s\n' "$v" "$n"
   [ "$n" -ge 10 ] || { echo "too few audit events"; fail=1; }
   grep -q '"op":"java-x509"' "$W/stderr-$v-audit.txt" || { echo "no java-x509 audit event"; fail=1; }
-  # TLS 1.2 key exchange the policy does not allow (strict: no DH) must not be negotiated, even
-  # with the JDK's default client suites and a peer that offers nothing else. Control: ECDHE.
+  # TLS 1.2 finite-field DH, decided by the policy even though JSSE does the DH itself. The
+  # server offers one suite (jdk.tls.server.cipherSuites, read by the JDK); the client keeps
+  # the JDK defaults. <policy> <server suite> <expected> [JVM options]
   if [ "$v" != 8 ]; then
-    for probe in "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 NEGOTIATED" "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384 REFUSED"; do
-      set -- $probe
-      out=$("$ENGINE" run --rm "${USEROPT[@]}" -v "$PWD/$W:/w:z" -w /w -e LEXCIPHER_TEST_POLICY_PATH=/w/strict.bin "$img" \
-        java -Dlexcipher.native=/w/liblexcipher_jni.so -javaagent:/w/lexcipher-agent.jar -Djdk.tls.server.cipherSuites="$1" \
-        -cp /w/suite DheProbe /w/pki/ 2>>"$W/stderr-$v-probe.txt" | head -3)
-      printf '== Temurin %-3s strict, server offers only %s: %s\n' "$v" "$1" "$out"
-      case "$out" in "$2"*) ;; *) echo "   expected $2"; fail=1 ;; esac
-    done
+    while read -r pol suite want opts; do
+      [ -n "$pol" ] || continue
+      out=$("$ENGINE" run --rm "${USEROPT[@]}" -v "$PWD/$W:/w:z" -w /w -e LEXCIPHER_TEST_POLICY_PATH="/w/$pol.bin" "$img" \
+        java -Dlexcipher.native=/w/liblexcipher_jni.so -javaagent:/w/lexcipher-agent.jar -Djdk.tls.server.cipherSuites="$suite" \
+        $opts -cp /w/suite DheProbe /w/pki/ </dev/null 2>>"$W/stderr-$v-probe.txt" | head -3)
+      printf '== Temurin %-3s %-14s %-38s %s\n' "$v" "$pol" "$suite ${opts:-}" "$out"
+      case "$out" in "$want"*) ;; *) echo "   expected $want"; fail=1 ;; esac
+    done <<'PROBES'
+strict        TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 NEGOTIATED
+strict        TLS_DHE_RSA_WITH_AES_256_GCM_SHA384   REFUSED
+strict-dh3072 TLS_DHE_RSA_WITH_AES_256_GCM_SHA384   NEGOTIATED
+strict-dh3072 TLS_DHE_RSA_WITH_AES_256_GCM_SHA384   NEGOTIATED -Djdk.tls.namedGroups=x25519,secp256r1
+strict-dh3072 TLS_DHE_RSA_WITH_AES_256_GCM_SHA384   REFUSED    -Djdk.tls.namedGroups=x25519,secp256r1 -Djdk.tls.ephemeralDHKeySize=2048
+PROBES
   fi
 done
 # Alpine: a library that cannot load must say why (wrong libc build, missing libgcc).
