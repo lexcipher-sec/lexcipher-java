@@ -1,5 +1,6 @@
 /target
 /agent/target
+/tests/springboot/target
 /tests/work
 *.class
 /fuzz/target
