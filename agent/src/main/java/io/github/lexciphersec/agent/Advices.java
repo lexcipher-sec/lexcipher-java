@@ -24,6 +24,13 @@ final class Advices {
         }
     }
 
+    static final class SecurityProvidersChanged {
+        @Advice.OnMethodExit
+        static void exit() {
+            Hooks.providersChanged();
+        }
+    }
+
     static final class SslContext {
         @Advice.OnMethodEnter
         static void enter(@Advice.Argument(0) String protocol) {

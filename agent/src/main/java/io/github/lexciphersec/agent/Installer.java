@@ -39,9 +39,9 @@ public final class Installer {
 
     /** JCA classes hooked by name: loaded first so they are retransformed, not missed. */
     private static final String[] PRELOAD = {
-        "java.security.Provider$Service", "java.security.MessageDigest", "java.security.Signature",
-        "java.security.KeyPairGenerator", "java.security.KeyPairGeneratorSpi", "javax.crypto.Cipher",
-        "javax.crypto.Mac", "javax.crypto.KeyAgreement", "javax.crypto.SecretKeyFactory",
+        "java.security.Security", "java.security.Provider$Service", "java.security.MessageDigest",
+        "java.security.Signature", "java.security.KeyPairGenerator", "java.security.KeyPairGeneratorSpi",
+        "javax.crypto.Cipher", "javax.crypto.Mac", "javax.crypto.KeyAgreement", "javax.crypto.SecretKeyFactory",
         "javax.crypto.KeyGenerator", "javax.net.ssl.SSLContext", "javax.crypto.KEM", "javax.crypto.KDF",
         "java.security.cert.CertPathValidator", "java.security.cert.CertPathBuilder",
     };
@@ -220,6 +220,12 @@ public final class Installer {
                 .or(nameContains("$$Lambda")));
 
         // JCA: every service instantiation, the transformation, and keying.
+        b = b.type(named("java.security.Security")).transform(t(new Visit() {
+            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
+                return x.visit(Advice.to(Advices.SecurityProvidersChanged.class, loc)
+                    .on(isStatic().and(namedOneOf("addProvider", "insertProviderAt", "removeProvider"))));
+            }
+        }));
         b = b.type(named("java.security.Provider$Service")).transform(t(new Visit() {
             public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
                 return x.visit(Advice.to(Advices.Service.class, loc).on(named("newInstance")));

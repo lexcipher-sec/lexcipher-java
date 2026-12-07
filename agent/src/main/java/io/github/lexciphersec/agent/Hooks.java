@@ -68,6 +68,30 @@ public final class Hooks {
         "MessageDigest", "Cipher", "Signature", "Mac", "KeyPairGenerator", "KeyAgreement",
         "KeyGenerator", "SecretKeyFactory", "KEM", "KDF"));
 
+    /** Engine FQCN → simple JCA service type (avoids {@code String.substring} on every {@code getInstance}). */
+    private static final Map<String, String> ENGINE_TYPES = new HashMap<String, String>();
+    /** Fast-path decision cache for {@code op == JCA, a == 0, b == 0} (type → alg → decision). */
+    private static final Map<String, ConcurrentHashMap<String, String>> JCA_CACHE =
+        new HashMap<String, ConcurrentHashMap<String, String>>();
+    /** Fast-path decision caches for symmetric {@code Cipher.init} with 128/192/256-bit keys. */
+    private static final ConcurrentHashMap<String, String> CIPHER_128 = new ConcurrentHashMap<String, String>();
+    private static final ConcurrentHashMap<String, String> CIPHER_192 = new ConcurrentHashMap<String, String>();
+    private static final ConcurrentHashMap<String, String> CIPHER_256 = new ConcurrentHashMap<String, String>();
+
+    static {
+        String[] fqcns = {
+            "java.security.MessageDigest", "javax.crypto.Cipher", "java.security.Signature",
+            "javax.crypto.Mac", "java.security.KeyPairGenerator", "javax.crypto.KeyAgreement",
+            "javax.crypto.KeyGenerator", "javax.crypto.SecretKeyFactory", "javax.crypto.KEM",
+            "javax.crypto.KDF",
+        };
+        for (String fqcn : fqcns) {
+            String simple = fqcn.substring(fqcn.lastIndexOf('.') + 1);
+            ENGINE_TYPES.put(fqcn, simple);
+            JCA_CACHE.put(simple, new ConcurrentHashMap<String, String>());
+        }
+    }
+
     // ------------------------------------------------------------------ core
 
     private static final ThreadLocal<int[]> DEPTH = new ThreadLocal<int[]>() {
@@ -90,9 +114,47 @@ public final class Hooks {
         DEPTH.get()[0]--;
     }
 
+    private static final class CacheKey {
+        final int op;
+        final String alg;
+        final long a;
+        final long b;
+        final String detail;
+        final int hash;
+
+        CacheKey(int op, String alg, long a, long b, String detail) {
+            this.op = op;
+            this.alg = alg;
+            this.a = a;
+            this.b = b;
+            this.detail = detail;
+            int h = op;
+            h = 31 * h + (alg == null ? 0 : alg.hashCode());
+            h = 31 * h + (int) (a ^ (a >>> 32));
+            h = 31 * h + (int) (b ^ (b >>> 32));
+            h = 31 * h + (detail == null ? 0 : detail.hashCode());
+            this.hash = h;
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof CacheKey)) return false;
+            CacheKey k = (CacheKey) o;
+            return op == k.op && a == k.a && b == k.b
+                && (alg == k.alg || (alg != null && alg.equals(k.alg)))
+                && (detail == k.detail || (detail != null && detail.equals(k.detail)));
+        }
+    }
+
     private static final String ALLOW = "";
-    private static final ConcurrentHashMap<String, String> CACHE = new ConcurrentHashMap<String, String>();
-    private static final ConcurrentHashMap<String, Long> AUDIT_SEEN = new ConcurrentHashMap<String, Long>();
+    private static final ConcurrentHashMap<CacheKey, String> CACHE = new ConcurrentHashMap<CacheKey, String>();
+    private static final ConcurrentHashMap<CacheKey, Long> AUDIT_SEEN = new ConcurrentHashMap<CacheKey, Long>();
     // -1 = not read yet, 0 = dedup disabled, >0 = window in nanoseconds.
     private static volatile long auditDedupNs = -1L;
 
@@ -114,29 +176,66 @@ public final class Hooks {
         return w;
     }
 
-    private static boolean auditDeduped(String key) {
+    private static boolean auditDeduped(CacheKey key) {
         long w = auditWindowNs();
         if (w <= 0L) return false;
         Long prev = AUDIT_SEEN.get(key);
         return prev != null && (System.nanoTime() - prev) < w;
     }
 
-    private static void markAuditSeen(String key) {
+    private static void markAuditSeen(CacheKey key) {
         if (auditWindowNs() <= 0L) return;
         if (AUDIT_SEEN.size() > 20000) AUDIT_SEEN.clear();
         AUDIT_SEEN.put(key, System.nanoTime());
     }
 
-    private static String cacheKey(int op, String alg, long a, long b, String detail) {
-        return op + "\u0000" + alg + "\u0000" + a + "\u0000" + b + "\u0000" + detail;
+    private static CacheKey cacheKey(int op, String alg, long a, long b, String detail) {
+        return new CacheKey(op, alg, a, b, detail);
+    }
+
+    /**
+     * Fast-path map for the two hottest, fixed-shape query shapes:
+     * <ul>
+     *   <li>{@code op == JCA, a == 0, b == 0} (keyed by service type in {@code JCA_CACHE});</li>
+     *   <li>{@code op == CIPHER, b == 0, detail.equals("init")} for 128/192/256-bit keys (exact
+     *       {@code "init"} match ensures any future {@code "init;aead"} or BC {@code BC_PRIMITIVE}
+     *       query never shares an entry with non-AEAD ciphers).</li>
+     * </ul>
+     */
+    private static ConcurrentHashMap<String, String> fastMap(int op, long a, long b, String detail) {
+        if (op == JCA && a == 0L && b == 0L) return JCA_CACHE.get(detail);
+        if (op == CIPHER && b == 0L && "init".equals(detail)) {
+            if (a == 128L) return CIPHER_128;
+            if (a == 192L) return CIPHER_192;
+            if (a == 256L) return CIPHER_256;
+        }
+        return null;
     }
 
     /** {@code null} = allow; {@code "A<msg>"} audit; {@code "D<msg>"} deny. */
     static String check(int op, String alg, long a, long b, String detail) {
+        String err = policyError;
+        if (err != null) return "Dno valid lexcipher policy: " + err;
+        ConcurrentHashMap<String, String> fast = fastMap(op, a, b, detail);
+        if (fast != null && alg != null) {
+            String r = fast.get(alg);
+            if (r == null) {
+                enter();
+                try {
+                    r = Native.check(op, alg, a, b, detail);
+                } finally {
+                    exit();
+                }
+                if (r == null) r = ALLOW;
+                if (fast.size() >= 2048) fast.clear();
+                fast.put(alg, r);
+            }
+            return r.isEmpty() ? null : r;
+        }
         return checkKey(cacheKey(op, alg, a, b, detail), op, alg, a, b, detail);
     }
 
-    private static String checkKey(String key, int op, String alg, long a, long b, String detail) {
+    private static String checkKey(CacheKey key, int op, String alg, long a, long b, String detail) {
         String err = policyError;
         if (err != null) return "Dno valid lexcipher policy: " + err;
         String r = CACHE.get(key);
@@ -283,7 +382,33 @@ public final class Hooks {
     /** Decide one query for a JCA / JDK call site. */
     static void enforce(int op, String alg, long a, long b, String detail, Denial denial) {
         if (inside()) return;
-        String key = cacheKey(op, alg, a, b, detail);
+        String err = policyError;
+        if (err == null) {
+            ConcurrentHashMap<String, String> fast = fastMap(op, a, b, detail);
+            if (fast != null && alg != null) {
+                String r = fast.get(alg);
+                if (r == null) {
+                    enter();
+                    try {
+                        r = Native.check(op, alg, a, b, detail);
+                    } finally {
+                        exit();
+                    }
+                    if (r == null) r = ALLOW;
+                    if (fast.size() >= 2048) fast.clear();
+                    fast.put(alg, r);
+                }
+                if (r.isEmpty()) return; // zero-allocation allow fast path
+                boolean audit = r.charAt(0) == 'A';
+                CacheKey key = audit ? cacheKey(op, alg, a, b, detail) : null;
+                if (audit && auditDeduped(key)) return;
+                if (jdkInternal()) return;
+                if (audit) markAuditSeen(key);
+                act(r, op, alg, a, b, detail, denial, false);
+                return;
+            }
+        }
+        CacheKey key = cacheKey(op, alg, a, b, detail);
         String r = checkKey(key, op, alg, a, b, detail);
         if (r == null) return;
         boolean audit = r.charAt(0) == 'A';
@@ -329,12 +454,15 @@ public final class Hooks {
      */
     public static void getInstance(String engineClass, String alg) {
         if (inside() || alg == null) return;
-        String type = engineClass.substring(engineClass.lastIndexOf('.') + 1);
-        if (type.equals("Cipher")) {
+        String type = ENGINE_TYPES.get(engineClass);
+        if (type == null) {
+            type = engineClass.substring(engineClass.lastIndexOf('.') + 1);
+            if (!TYPES.contains(type)) return;
+        }
+        if ("Cipher".equals(type)) {
             cipherGetInstance(alg);
             return;
         }
-        if (!TYPES.contains(type)) return;
         enforce(JCA, Names.resolve(type, alg), 0, 0, type, NO_SUCH_ALG);
     }
 
@@ -423,7 +551,7 @@ public final class Hooks {
             exit();
         }
         if (suite == null || suite.isEmpty() || "SSL_NULL_WITH_NULL_NULL".equals(suite)) return;
-        String key = cacheKey(TLS_CIPHER, suite, 0, 0, "");
+        CacheKey key = cacheKey(TLS_CIPHER, suite, 0, 0, "");
         String r = checkKey(key, TLS_CIPHER, suite, 0, 0, "");
         if (r == null || auditDeduped(key)) return;
         markAuditSeen(key);
@@ -483,6 +611,7 @@ public final class Hooks {
     /** {@code Cipher.init(opmode, key, AlgorithmParameterSpec|AlgorithmParameters[, SecureRandom])}: PBE iterations & salt. */
     public static void cipherInitParams(Object cipher, Object params) {
         if (inside() || params == null) return;
+        if (!(params instanceof javax.crypto.spec.PBEParameterSpec || params instanceof AlgorithmParameters)) return;
         String t = ((javax.crypto.Cipher) cipher).getAlgorithm();
         String prf = pbePrf(t);
         if (prf == null) prf = pbePrf(Names.transformation(t));
@@ -490,7 +619,7 @@ public final class Hooks {
         javax.crypto.spec.PBEParameterSpec p = null;
         if (params instanceof javax.crypto.spec.PBEParameterSpec) {
             p = (javax.crypto.spec.PBEParameterSpec) params;
-        } else if (params instanceof AlgorithmParameters) {
+        } else {
             enter();
             try {
                 p = ((AlgorithmParameters) params).getParameterSpec(javax.crypto.spec.PBEParameterSpec.class);
@@ -677,10 +806,14 @@ public final class Hooks {
 
     private static String pbePrf(String alg) {
         if (alg == null) return null;
-        String u = alg.toUpperCase(Locale.ROOT);
-        if (u.startsWith("PBKDF2WITH")) return alg.substring(10);
-        if (u.startsWith("PBEWITHHMAC") && u.indexOf("AND", 11) > 11) {
-            return alg.substring(7, u.indexOf("AND", 11));
+        if (alg.regionMatches(true, 0, "PBKDF2With", 0, 10)) return alg.substring(10);
+        if (alg.regionMatches(true, 0, "PBEWithHmac", 0, 11)) {
+            int len = alg.length();
+            for (int i = 11; i <= len - 3; i++) {
+                if (alg.regionMatches(true, i, "And", 0, 3)) {
+                    return i > 11 ? alg.substring(7, i) : null;
+                }
+            }
         }
         return null;
     }
@@ -841,7 +974,7 @@ public final class Hooks {
 
     private static void bcAct(Class<?> bcClass, final String root, int op, String alg, long a, long b, String detail) {
         if (inside()) return;
-        String key = cacheKey(op, alg, a, b, detail);
+        CacheKey key = cacheKey(op, alg, a, b, detail);
         String r = checkKey(key, op, alg, a, b, detail);
         if (r == null) return;
         boolean audit = r.charAt(0) == 'A';
@@ -1113,16 +1246,30 @@ public final class Hooks {
 
     static Map<String, String> stats() {
         Map<String, String> m = new HashMap<String, String>();
-        m.put("cache", String.valueOf(CACHE.size()));
+        int n = CACHE.size() + CIPHER_128.size() + CIPHER_192.size() + CIPHER_256.size();
+        for (ConcurrentHashMap<String, String> c : JCA_CACHE.values()) n += c.size();
+        m.put("cache", String.valueOf(n));
         return m;
     }
 
+    private static volatile Provider[] cachedProviders;
+
+    /** {@code Security.addProvider / insertProviderAt / removeProvider}: invalidate provider caches. */
+    public static void providersChanged() {
+        cachedProviders = null;
+        Names.clearProviderCaches();
+    }
+
     static Provider[] providers() {
+        Provider[] p = cachedProviders;
+        if (p != null) return p;
         enter();
         try {
-            return Security.getProviders();
+            p = Security.getProviders();
         } finally {
             exit();
         }
+        cachedProviders = p;
+        return p;
     }
 }
