@@ -18,12 +18,34 @@ import java.util.regex.Pattern;
 final class Names {
     private Names() {}
 
-    private static final Pattern OID = Pattern.compile("^(OID\\.)?[0-9]+(\\.[0-9]+)+$");
     private static final Pattern WORD_BITS = Pattern.compile("^([A-Za-z]+?)(\\d*)$");
     private static final String[] MODES = {"CBC", "ECB", "CFB", "OFB", "CTR", "GCM", "CCM", "WRAPPAD", "WRAP", "GCFB", "OCB"};
 
+    /** Matches {@code ^(OID\.)?[0-9]+(\.[0-9]+)+$} without allocating a regex {@code Matcher}. */
     static boolean isOid(String s) {
-        return OID.matcher(s).matches();
+        if (s == null) return false;
+        int len = s.length();
+        if (len < 3) return false;
+        int i = 0;
+        char c0 = s.charAt(0);
+        if ((c0 == 'O' || c0 == 'o') && len > 4 && s.regionMatches(true, 0, "OID.", 0, 4)) {
+            i = 4;
+        }
+        int dots = 0;
+        int digits = 0;
+        for (; i < len; i++) {
+            char c = s.charAt(i);
+            if (c >= '0' && c <= '9') {
+                digits++;
+            } else if (c == '.') {
+                if (digits == 0) return false;
+                dots++;
+                digits = 0;
+            } else {
+                return false;
+            }
+        }
+        return dots > 0 && digits > 0;
     }
 
     /** {@code Camellia$CBC128} → {@code CAMELLIA_128/CBC}; {@code AES$Wrap256} → {@code AESWRAP_256}. */
@@ -70,12 +92,22 @@ final class Names {
         }
         if (best == null) best = fromClass(s.getType(), s.getClassName());
         if (best == null) best = a;
+        if (SERVICE.size() >= 4096) SERVICE.clear();
         SERVICE.put(key, best);
         return best;
     }
 
+    private static final ConcurrentHashMap<String, ConcurrentHashMap<String, String>> RESOLVED =
+        new ConcurrentHashMap<String, ConcurrentHashMap<String, String>>();
+
     /** An application-supplied name (alias, OID, any case) → the service name, if a provider has it. */
     static String resolve(String type, String alg) {
+        ConcurrentHashMap<String, String> byAlg = RESOLVED.get(type);
+        if (byAlg != null) {
+            String cached = byAlg.get(alg);
+            if (cached != null) return cached;
+        }
+        String resolved = null;
         for (Provider p : Hooks.providers()) {
             Provider.Service s;
             Hooks.enter();
@@ -84,9 +116,22 @@ final class Names {
             } finally {
                 Hooks.exit();
             }
-            if (s != null) return serviceName(s);
+            if (s != null) {
+                resolved = serviceName(s);
+                break;
+            }
         }
-        return alg;
+        // Only cache real provider services so random/unknown algorithm names cannot fill or evict the cache.
+        if (resolved == null) return alg;
+        if (byAlg == null) {
+            if (!Hooks.TYPES.contains(type)) return resolved;
+            byAlg = new ConcurrentHashMap<String, String>();
+            ConcurrentHashMap<String, String> prev = RESOLVED.putIfAbsent(type, byAlg);
+            if (prev != null) byAlg = prev;
+        }
+        if (byAlg.size() >= 2048) byAlg.clear();
+        byAlg.put(alg, resolved);
+        return resolved;
     }
 
     private static final ConcurrentHashMap<String, String> TRANSFORMATION = new ConcurrentHashMap<String, String>();
@@ -97,8 +142,16 @@ final class Names {
         if (r != null) return r;
         int i = t.indexOf('/');
         r = i < 0 ? resolve("Cipher", t) : resolve("Cipher", t.substring(0, i)) + t.substring(i);
-        if (TRANSFORMATION.size() < 4096) TRANSFORMATION.put(t, r);
+        if (TRANSFORMATION.size() >= 2048) TRANSFORMATION.clear();
+        TRANSFORMATION.put(t, r);
         return r;
+    }
+
+    /** Clears provider-dependent caches when JCA providers are added or removed at runtime. */
+    static void clearProviderCaches() {
+        RESOLVED.clear();
+        TRANSFORMATION.clear();
+        UNKNOWN.clear();
     }
 
     // ---- SPI implementation class → (type, service name), for SPIs made without a service
