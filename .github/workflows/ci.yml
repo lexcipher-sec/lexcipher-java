@@ -67,7 +67,7 @@ jobs:
           done
 
   integration:
-    name: agent on Temurin 8..26 (glibc + Alpine) + Keycloak
+    name: agent on Temurin 8..26 (glibc + Alpine) + Keycloak + Spring Boot
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -86,7 +86,7 @@ jobs:
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.m2/repository
-          key: maven-${{ hashFiles('agent/pom.xml') }}
+          key: maven-${{ hashFiles('agent/pom.xml', 'tests/springboot/pom.xml') }}
           restore-keys: maven-
       - run: tools/mvn-package.sh
       # Strict / strict without RSA upgrade / audit / no valid policy, on every supported Java.
@@ -95,13 +95,24 @@ jobs:
       - run: |
           ENGINE=docker LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex tools/build-el9.sh --features dev
           ENGINE=docker LIB=target/el9/debug/liblexcipher_jni.so tests/keycloak/run.sh
+      # Spring Boot 3 (Temurin 21, Ubuntu 24.04 glibc matches this runner): audit, strict, fail-closed, 10s smoke.
+      - name: Spring Boot 3 integration (audit, strict, fail-closed, concurrency smoke)
+        run: |
+          POM=tests/springboot/pom.xml tools/mvn-package.sh -DskipTests
+          ENGINE=docker LIB=target/debug/liblexcipher_jni.so tests/springboot/run.sh --ci
       # Alpine (musl): the musl build of the library on Temurin's Alpine images.
       - run: |
           ENGINE=docker LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex tools/build-musl.sh --features dev
           ENGINE=docker FLAVOR=alpine tests/java/run.sh
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with: { name: integration-logs, path: target/it/*.txt, if-no-files-found: ignore }
+        with:
+          name: integration-logs
+          path: |
+            target/it/*.txt
+            target/it-springboot/*.jsonl
+            target/it-springboot/*.log
+          if-no-files-found: ignore
 
   k8s:
     name: policy.bin delivery on Kubernetes (kind)

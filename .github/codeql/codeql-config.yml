@@ -1,6 +1,7 @@
-# tests/java/Suite.java calls weak algorithms (MD5, DES, RSA-1024, static IVs) on
-# purpose: each case proves the agent denies or audits that call. Scanning it only
-# reports what the suite is meant to do.
+# tests/java/Suite.java and tests/springboot/ call weak algorithms (MD5, DES, RSA-1024/2048,
+# weak PBKDF2, static IVs) on purpose: each case proves the agent denies or audits that call.
+# Scanning them only reports what the suites are meant to do.
 name: lexcipher-java
 paths-ignore:
   - tests/java
+  - tests/springboot
