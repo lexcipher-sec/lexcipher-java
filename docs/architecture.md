@@ -261,8 +261,9 @@ unset); `NativePRNG*` / `Windows-PRNG` map to `SEED-SRC`; Bouncy Castle's `DEFAU
 is reported only (`audit_pass`, rule `table; refused with -Dlexcipher.securerandom=enforce`)
 unless the JVM runs with `-Dlexcipher.securerandom=enforce`: libraries ask for `SHA1PRNG` by
 name, and refusing randomness breaks them in ways an operator should see in the audit stream
-first. With no valid policy `SecureRandom` is never refused, so the JVM keeps its own TLS and
-key generation. Layer 1 sets `securerandom.drbg.config` to an allowed mechanism when Hash_DRBG
+first. With no valid policy the JDK's `SecureRandom` is never refused, so the JVM keeps its own
+TLS and key generation; Bouncy Castle's DRBGs also report to Bouncy Castle's constraints
+hook, which refuses every Bouncy Castle service without a policy. Layer 1 sets `securerandom.drbg.config` to an allowed mechanism when Hash_DRBG
 is denied and the property is unset.
 
 **RSA upgrade mode.** When an application asks for an RSA key below the policy minimum

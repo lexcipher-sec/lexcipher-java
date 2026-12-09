@@ -350,7 +350,8 @@ public class Suite {
         t("SecureRandom.getInstance(NativePRNGNonBlocking)", A, () -> { SecureRandom.getInstance("NativePRNGNonBlocking").nextInt(); return null; });
         t("SecureRandom.getInstanceStrong()", A, () -> { SecureRandom r = SecureRandom.getInstanceStrong(); r.nextInt(); return r.getAlgorithm(); });
         if (javaFeature() >= 9) t("SecureRandom.getInstance(DRBG) (Hash_DRBG)", A, () -> { SecureRandom.getInstance("DRBG").nextInt(); return null; });
-        t("SecureRandom.getInstance(DEFAULT, BC) (BC Hash DRBG)", A, () -> { SecureRandom.getInstance("DEFAULT", "BC").nextInt(); return null; });
+        // BC's DRBG also reports to BC's own constraints, which refuse every BC service without a policy.
+        t("SecureRandom.getInstance(DEFAULT, BC) (BC Hash DRBG)", OK, () -> { SecureRandom.getInstance("DEFAULT", "BC").nextInt(); return null; });
         t("SecureRandom SHA1PRNG via Provider.Service.newInstance", rnd, () -> spi("SecureRandom", "SHA1PRNG"));
         t("JDK internals keep their randomness (RSA keygen inside SunRsaSign)", OK, () -> bits(rsaGen("SunRsaSign", 3072)));
         t("Cipher AES/GCM 128", OK, () -> { Cipher c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(new byte[16], "AES"), new GCMParameterSpec(128, new byte[12])); return c.doFinal(new byte[1]); });

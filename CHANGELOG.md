@@ -13,8 +13,8 @@ All notable changes to this project are documented here. The format follows
   configured mechanism, `NativePRNG*` / `Windows-PRNG` count as the platform source
   (`SEED-SRC`), Bouncy Castle's `DEFAULT` / `NONCEANDIV` as Hash DRBGs, and other names fall to
   the class default. Refusals are reported only until `-Dlexcipher.securerandom=enforce`
-  (libraries such as Tomcat ask for `SHA1PRNG` by name). Randomness keeps working without a
-  valid policy. Layer 1 sets `securerandom.drbg.config` to an allowed mechanism when Hash_DRBG
+  (libraries such as Tomcat ask for `SHA1PRNG` by name). The JDK's randomness keeps working
+  without a valid policy. Layer 1 sets `securerandom.drbg.config` to an allowed mechanism when Hash_DRBG
   is denied.
 
 ## [0.1.0-alpha.5] - 2026-12-09

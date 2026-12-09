@@ -92,7 +92,8 @@ and anything else (`SHA1PRNG`, not an SP 800-90A DRBG) falls to the class defaul
 reported but not enforced until `-Dlexcipher.securerandom=enforce`, because common libraries
 ask for `SHA1PRNG` by name (Tomcat session ids, for one): read the audit events first. The JDK's
 own randomness (TLS, key generation inside providers) stays exempt, and without a valid policy
-randomness keeps working. When the policy denies Hash_DRBG but allows another DRBG, the agent
+the JDK's `SecureRandom` keeps working (Bouncy Castle's DRBGs are refused like every other
+Bouncy Castle service). When the policy denies Hash_DRBG but allows another DRBG, the agent
 sets `securerandom.drbg.config` to it (unless already set).
 
 ## Algorithm coverage
