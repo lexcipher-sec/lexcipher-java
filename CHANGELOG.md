@@ -8,9 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Performance
 
-- JVM start-up with the agent costs less: about 29 % less CPU on a small program and on one
-  that loads 6000 classes. Most of the cost was in matching each class the JVM loads against
-  the hooks' class hierarchies.
+- JVM start-up with the agent costs less. CPU is 25 % lower on a small program and 28 % lower
+  on one that loads 6000 classes; wall time is 17 % and 25 % lower (Temurin 21, CI runner).
+  Most of the cost was in matching each class the JVM loads against the hooks' class
+  hierarchies.
   - The SPI hook is on the constructors of the JCA SPI base classes (`CipherSpi`,
     `MessageDigestSpi` and the others). Every implementation's constructor runs its base's, so
     each loaded class no longer has its hierarchy walked against ten bases. `KEMSpi` is an
