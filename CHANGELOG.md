@@ -24,6 +24,13 @@ All notable changes to this project are documented here. The format follows
   curve table had one hex digit too many, so no P-521 key matched and it fell through to an
   unknown curve. A test now checks every curve of the table against its published order.
 
+### Tests
+
+- About 45 new integration cases on every JDK and policy mode: rule boundaries (PBKDF2 at exactly
+  10000 iterations / 16-byte salt), AES modes, RSA OAEP and exponent, ECDH / X25519 / EdDSA /
+  X448 / Ed448, an application's own provider, 8 threads mixing allowed and refused calls, a
+  Signature re-initialised after a refusal, and the exception type of each refusal.
+
 ## [0.1.0-alpha.5] - 2026-12-09
 
 ### Fixed
