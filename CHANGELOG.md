@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Performance
+
+- JVM start-up with the agent costs less. CPU is 25 % lower on a small program and 28 % lower
+  on one that loads 6000 classes; wall time is 17 % and 25 % lower (Temurin 21, CI runner).
+  Most of the cost was in matching each class the JVM loads against the hooks' class
+  hierarchies.
+  - The SPI hook is on the constructors of the JCA SPI base classes (`CipherSpi`,
+    `MessageDigestSpi` and the others). Every implementation's constructor runs its base's, so
+    each loaded class no longer has its hierarchy walked against ten bases. `KEMSpi` is an
+    interface, so its implementations are still matched.
+  - Type descriptions read while matching are cached for the boot, platform and system class
+    loaders, so a supertype's class file is parsed once rather than for every subclass. Other
+    loaders keep a cache per lookup, so an application server's discarded loaders are never
+    kept alive.
+  - Hierarchy rules check for an abstract type first, so interfaces and abstract classes skip
+    the walk, and matched types are decorated rather than rebuilt (advice only changes method
+    bodies).
+
 ### Added
 
 - `SecureRandom` is decided by the policy's `rand` table. Until now the table only applied to
@@ -26,6 +44,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Tests
 
+- An SPI object of each JCA base made by reflection, with no service and no `getInstance`
+  (`MessageDigestSpi`, `SignatureSpi`, `MacSpi`, `KeyAgreementSpi`, `KeyPairGeneratorSpi`,
+  `KeyGeneratorSpi`, `SecretKeyFactorySpi`, and a permitted `CipherSpi`). An application's own
+  registered SPI is tested with `new`. `DHKEM` (`KEMSpi`, Java 21+) must get the same answer as
+  `KEM.getInstance`.
 - About 45 new integration cases on every JDK and policy mode: rule boundaries (PBKDF2 at exactly
   10000 iterations / 16-byte salt), AES modes, RSA OAEP and exponent, ECDH / X25519 / EdDSA /
   X448 / Ed448, an application's own provider, 8 threads mixing allowed and refused calls, a

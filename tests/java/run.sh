@@ -45,7 +45,7 @@ run() { # <image> <java> <policy.bin> <suite mode> [extra java options]
   local img=$1 v=$2 pol=$3 mode=$4; shift 4
   "$ENGINE" run --rm "${USEROPT[@]}" -v "$PWD/$W:/w:z" -w /w \
     -e LEXCIPHER_TEST_POLICY_PATH="/w/$pol" \
-    -e JDK_JAVA_OPTIONS="--add-opens=java.base/com.sun.crypto.provider=ALL-UNNAMED" \
+    -e JDK_JAVA_OPTIONS="--add-opens=java.base/com.sun.crypto.provider=ALL-UNNAMED --add-opens=java.base/sun.security.provider=ALL-UNNAMED" \
     "$img" \
     java ${SUITE_OPTS:-} -Dlexcipher.native=/w/liblexcipher_jni.so -javaagent:/w/lexcipher-agent.jar "$@" \
       -cp /w/suite:/w/bcprov.jar Suite "$mode" 2>"$W/stderr-$v-$mode.txt"

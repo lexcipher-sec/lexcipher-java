@@ -170,6 +170,23 @@ public class Suite {
         return s.sign();
     }
 
+    /** {@code new} on a provider class by reflection: no service, no getInstance. */
+    static Object make(String cls) throws Exception {
+        Constructor<?> c = Class.forName(cls).getDeclaredConstructor();
+        c.setAccessible(true);
+        return c.newInstance();
+    }
+
+    /** Whether an action completes (used to compare a bypass with the API it bypasses). */
+    static boolean completes(X f) {
+        try {
+            f.run();
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
     static Object spi(String type, String alg) throws Exception {
         for (Provider p : Security.getProviders()) {
             Provider.Service s = p.getService(type, alg);
@@ -628,6 +645,25 @@ public class Suite {
         t("Provider.Service.newInstance(MessageDigest MD5)", strict(D), () -> spi("MessageDigest", "MD5"));
         t("Provider.Service.newInstance(Cipher DES)", strict(D), () -> spi("Cipher", "DES"));
         t("reflection: new com.sun.crypto.provider.DESCipher()", strict(D), () -> { Constructor<?> c = Class.forName("com.sun.crypto.provider.DESCipher").getDeclaredConstructor(); c.setAccessible(true); return c.newInstance(); });
+        // One SPI class per JCA base, made without a service: the base constructor's hook
+        // sees every implementation. A permitted one must still construct.
+        t("reflection: new AESCipher$General() (CipherSpi, allowed)", OK, () -> make("com.sun.crypto.provider.AESCipher$General"));
+        t("reflection: new sun.security.provider.MD5() (MessageDigestSpi)", strict(D), () -> make("sun.security.provider.MD5"));
+        t("reflection: new sun.security.provider.SHA2$SHA256() (allowed)", OK, () -> make("sun.security.provider.SHA2$SHA256"));
+        t("reflection: new DSA$SHA256withDSA() (SignatureSpi)", strict(D), () -> make("sun.security.provider.DSA$SHA256withDSA"));
+        t("reflection: new com.sun.crypto.provider.HmacMD5() (MacSpi)", strict(D), () -> make("com.sun.crypto.provider.HmacMD5"));
+        t("reflection: new DHKeyAgreement() (KeyAgreementSpi)", strict(D), () -> make("com.sun.crypto.provider.DHKeyAgreement"));
+        t("reflection: new DHKeyPairGenerator() (KeyPairGeneratorSpi)", strict(D), () -> make("com.sun.crypto.provider.DHKeyPairGenerator"));
+        t("reflection: new DESKeyGenerator() (KeyGeneratorSpi)", strict(D), () -> make("com.sun.crypto.provider.DESKeyGenerator"));
+        t("reflection: new PBEKeyFactory$PBEWithMD5AndDES() (SecretKeyFactorySpi)", strict(D), () -> make("com.sun.crypto.provider.PBEKeyFactory$PBEWithMD5AndDES"));
+        t("new OwnDigest(): application SPI registered as MD5, no getInstance", strict(D), () -> new OwnDigest());
+        if (javaFeature() >= 21) {
+            // KEMSpi is an interface (no constructor to hook): its implementations are matched.
+            // Whatever the policy says about DHKEM, the bypass gets the API's answer.
+            boolean api = completes(() -> Class.forName("javax.crypto.KEM").getMethod("getInstance", String.class).invoke(null, "DHKEM"));
+            t("reflection: new DHKEM() (KEMSpi) answers as KEM.getInstance (" + (api ? "allowed" : "refused") + ")",
+                api ? A : D, () -> make("com.sun.crypto.provider.DHKEM"));
+        }
         t("Cipher AES/ECB, AlgorithmParameters overload", strict(D), () -> { Cipher c = Cipher.getInstance("AES/ECB/PKCS5Padding"); c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(new byte[16], "AES"), (AlgorithmParameters) null); return null; });
         t("com.sun.mail.* on app classpath calling MD5", strict(D), () -> com.sun.mail.FakeComSunMail.md5());
         t("XMLDSig (javax.xml.crypto) signing with RSA-1024", strict(D), () -> xmlSignRsa1024());
