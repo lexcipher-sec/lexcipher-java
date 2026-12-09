@@ -59,9 +59,14 @@ public class Suite {
     }
 
     static KeyPair rsa1024() throws Exception {
+        return rsaImported(1024);
+    }
+
+    /** An RSA key pair of {@code bits} built from primes, never through a KeyPairGenerator. */
+    static KeyPair rsaImported(int bits) throws Exception {
         KeyFactory kf = KeyFactory.getInstance("RSA");
         SecureRandom r = new SecureRandom();
-        BigInteger p = BigInteger.probablePrime(512, r), q = BigInteger.probablePrime(512, r);
+        BigInteger p = BigInteger.probablePrime(bits / 2, r), q = BigInteger.probablePrime(bits / 2, r);
         BigInteger n = p.multiply(q), e = BigInteger.valueOf(65537);
         BigInteger d = e.modInverse(p.subtract(BigInteger.ONE).multiply(q.subtract(BigInteger.ONE)));
         return new KeyPair(kf.generatePublic(new RSAPublicKeySpec(n, e)), kf.generatePrivate(new RSAPrivateKeySpec(n, d)));
@@ -171,6 +176,140 @@ public class Suite {
             if (s != null) return s.newInstance(null);
         }
         throw new NoSuchAlgorithmException(alg);
+    }
+
+    // ------------------------------------------------------------ edge cases (helpers)
+
+    /**
+     * The refusal must be {@code want}: applications catch the checked JCA exceptions, so a
+     * policy refusal of another type would escape their error handling. Allowed under audit.
+     */
+    static Object refusedAs(Class<? extends Throwable> want, X f) throws Exception {
+        Object o;
+        try {
+            o = f.run();
+        } catch (Exception e) {
+            if (want.isInstance(e)) return "refused as " + want.getSimpleName();
+            throw new IllegalStateException("refused as " + e.getClass().getName() + ", expected " + want.getName(), e);
+        }
+        if (!mode.equals("audit")) throw new IllegalStateException("not refused: " + o);
+        return "allowed under audit";
+    }
+
+    static byte[] pbkdf2(String alg, int iterations, int saltLen) throws Exception {
+        return SecretKeyFactory.getInstance(alg)
+            .generateSecret(new PBEKeySpec("p".toCharArray(), new byte[saltLen], iterations, 256)).getEncoded();
+    }
+
+    static byte[] sym(String transformation, int keyBytes, String alg) throws Exception {
+        Cipher c = Cipher.getInstance(transformation);
+        c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(new byte[keyBytes], alg));
+        return c.doFinal(new byte[16]);
+    }
+
+    static byte[] rsaEncrypt(String transformation, PublicKey k) throws Exception {
+        Cipher c = Cipher.getInstance(transformation);
+        c.init(Cipher.ENCRYPT_MODE, k);
+        return c.doFinal(new byte[1]);
+    }
+
+    static KeyPair gen(String alg, AlgorithmParameterSpec spec) throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance(alg);
+        if (spec != null) g.initialize(spec);
+        return g.generateKeyPair();
+    }
+
+    /** Key agreement between two fresh key pairs of {@code kpg}/{@code spec}. */
+    static byte[] agree(String kpg, AlgorithmParameterSpec spec, String ka) throws Exception {
+        KeyPair a = gen(kpg, spec), b = gen(kpg, spec);
+        KeyAgreement x = KeyAgreement.getInstance(ka);
+        x.init(a.getPrivate());
+        x.doPhase(b.getPublic(), true);
+        return x.generateSecret();
+    }
+
+    static byte[] signVerify(String alg, KeyPair kp) throws Exception {
+        Signature s = Signature.getInstance(alg);
+        s.initSign(kp.getPrivate());
+        s.update((byte) 1);
+        byte[] sig = s.sign();
+        Signature v = Signature.getInstance(alg);
+        v.initVerify(kp.getPublic());
+        v.update((byte) 1);
+        if (!v.verify(sig)) throw new IllegalStateException("signature does not verify");
+        return sig;
+    }
+
+    /** A Signature object refused for a weak key must still work for a strong key afterwards. */
+    static byte[] reinitAfterDenial() throws Exception {
+        Signature s = Signature.getInstance("SHA256withRSA");
+        try {
+            s.initSign(rsa1024().getPrivate());
+        } catch (InvalidKeyException expected) {
+            // refused by the policy (strict); audit lets it through, then the re-init replaces it
+        }
+        KeyPair kp = rsa3072();
+        s.initSign(kp.getPrivate());
+        s.update((byte) 1);
+        byte[] sig = s.sign();
+        Signature v = Signature.getInstance("SHA256withRSA");
+        v.initVerify(kp.getPublic());
+        v.update((byte) 1);
+        if (!v.verify(sig)) throw new IllegalStateException("signature does not verify");
+        return sig;
+    }
+
+    /** Threads mixing an allowed and a denied algorithm: every call gets its own, right answer. */
+    static String threads() throws Exception {
+        final int n = 8, rounds = 300;
+        final java.util.concurrent.atomic.AtomicInteger wrong = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicReference<String> first = new java.util.concurrent.atomic.AtomicReference<String>();
+        final boolean md5Allowed = mode.equals("audit");
+        Thread[] ts = new Thread[n];
+        for (int i = 0; i < n; i++) {
+            ts[i] = new Thread(() -> {
+                for (int r = 0; r < rounds; r++) {
+                    try {
+                        MessageDigest.getInstance("SHA-256").digest(new byte[1]);
+                    } catch (Exception e) {
+                        wrong.incrementAndGet();
+                        first.compareAndSet(null, "SHA-256 refused: " + e);
+                    }
+                    boolean got;
+                    try {
+                        MessageDigest.getInstance("MD5");
+                        got = true;
+                    } catch (Exception e) {
+                        got = false;
+                    }
+                    if (got != md5Allowed) {
+                        wrong.incrementAndGet();
+                        first.compareAndSet(null, "MD5 " + (got ? "allowed" : "refused"));
+                    }
+                }
+            });
+            ts[i].start();
+        }
+        for (Thread t : ts) t.join();
+        if (wrong.get() != 0) throw new IllegalStateException(wrong.get() + " wrong answers, first: " + first.get());
+        return n * rounds * 2 + " calls";
+    }
+
+    /** An application provider: its own MessageDigest class, registered under MD5 and an unknown name. */
+    public static final class OwnDigest extends MessageDigest {
+        public OwnDigest() { super("MD5"); }
+        protected void engineUpdate(byte b) { }
+        protected void engineUpdate(byte[] b, int off, int len) { }
+        protected byte[] engineDigest() { return new byte[16]; }
+        protected void engineReset() { }
+    }
+
+    @SuppressWarnings("deprecation")
+    static Provider ownProvider() {
+        Provider p = new Provider("SuiteOwn", 1.0, "application provider") { };
+        p.put("MessageDigest.MD5", OwnDigest.class.getName());
+        p.put("MessageDigest.SUITE-HASH", OwnDigest.class.getName());
+        return p;
     }
 
     static void dig(Digest d) {
@@ -406,6 +545,69 @@ public class Suite {
             sp.setCipherSuites(new String[] {"TLS_AES_256_GCM_SHA384", "SSL_RSA_WITH_RC4_128_SHA"});
             return kept(sp.getCipherSuites(), "SSL_RSA_WITH_RC4_128_SHA");
         });
+
+        System.out.println("-- edge cases");
+        // Boundaries of the pbkdf2 rule (min_iterations 10000, min_salt_len 16, SHA-2 only).
+        t("PBKDF2WithHmacSHA256: exactly 10000 iterations, 16-byte salt", OK, () -> pbkdf2("PBKDF2WithHmacSHA256", 10000, 16));
+        t("PBKDF2WithHmacSHA256: 9999 iterations", strict(D), () -> pbkdf2("PBKDF2WithHmacSHA256", 9999, 16));
+        t("PBKDF2WithHmacSHA256: 15-byte salt", strict(D), () -> pbkdf2("PBKDF2WithHmacSHA256", 10000, 15));
+        t("PBKDF2WithHmacSHA512", OK, () -> pbkdf2("PBKDF2WithHmacSHA512", 10000, 16));
+        t("PBKDF2WithHmacSHA1 (PRF not in the pbkdf2 rule)", strict(D), () -> pbkdf2("PBKDF2WithHmacSHA1", 10000, 16));
+        // Symmetric modes: allow list has GCM, CCM, CTR, CBC, WRAP (not CFB / OFB).
+        t("Cipher AES/CBC/PKCS5Padding, 256-bit key", OK, () -> sym("AES/CBC/PKCS5Padding", 32, "AES"));
+        t("Cipher AES/CTR/NoPadding", OK, () -> sym("AES/CTR/NoPadding", 16, "AES"));
+        t("Cipher AES/CFB/NoPadding (not allowed)", strict(D), () -> sym("AES/CFB/NoPadding", 16, "AES"));
+        t("Cipher AES/OFB/NoPadding (not allowed)", strict(D), () -> sym("AES/OFB/NoPadding", 16, "AES"));
+        t("Cipher AESWrap: wrap an AES key", OK, () -> { Cipher c = Cipher.getInstance("AESWrap"); c.init(Cipher.WRAP_MODE, new SecretKeySpec(new byte[16], "AES")); return c.wrap(new SecretKeySpec(new byte[16], "AES")); });
+        t("Cipher DESede via getInstance(String, Provider)", strict(D), () -> Cipher.getInstance("DESede/CBC/PKCS5Padding", Security.getProvider("SunJCE")));
+        t("MessageDigest MD5 via getInstance(String, \"SUN\")", strict(D), () -> MessageDigest.getInstance("MD5", "SUN"));
+        // Digests.
+        t("MessageDigest SHA-512/256", OK, () -> MessageDigest.getInstance("SHA-512/256").digest(new byte[1]));
+        t("MessageDigest SHA-224 (audit)", OK, () -> MessageDigest.getInstance("SHA-224").digest(new byte[1]));
+        if (javaFeature() >= 9) t("MessageDigest SHA3-256", OK, () -> MessageDigest.getInstance("SHA3-256").digest(new byte[1]));
+        // RSA encryption: asym_cipher { min_bits 3072, paddings [oaep] }.
+        t("Cipher RSA OAEP SHA-256, RSA-3072", OK, () -> rsaEncrypt("RSA/ECB/OAEPWithSHA-256AndMGF1Padding", rsa3072().getPublic()));
+        t("Cipher RSA OAEP SHA-256, imported RSA-2048", strict(D), () -> rsaEncrypt("RSA/ECB/OAEPWithSHA-256AndMGF1Padding", rsaImported(2048).getPublic()));
+        t("Cipher RSA PKCS1Padding, RSA-3072 (oaep only)", strict(D), () -> rsaEncrypt("RSA/ECB/PKCS1Padding", rsa3072().getPublic()));
+        // RSA signatures and keys.
+        t("Signature SHA224withRSA (denied in the signatures table)", strict(D), () -> Signature.getInstance("SHA224withRSA"));
+        t("Signature SHA1withRSA initSign, RSA-3072 (SHA-1 not in rsa.sign)", strict(D), () -> signVerify("SHA1withRSA", rsa3072()));
+        t("Signature SHA512withRSA sign + verify, RSA-3072", OK, () -> signVerify("SHA512withRSA", rsa3072()));
+        t("Signature initSign(key, SecureRandom), RSA-1024", strict(D), () -> { Signature s = Signature.getInstance("SHA256withRSA"); s.initSign(rsa1024().getPrivate(), new SecureRandom()); return null; });
+        t("KeyPairGenerator RSA 3072 with e=3 (min_e 65537)", strict(D), () -> gen("RSA", new RSAKeyGenParameterSpec(3072, RSAKeyGenParameterSpec.F0)));
+        t("KeyPairGenerator RSA 3072 with e=65537 (spec)", OK, () -> bits(gen("RSA", new RSAKeyGenParameterSpec(3072, RSAKeyGenParameterSpec.F4))));
+        t("same Signature object: refused weak key, then a strong key signs", OK, Suite::reinitAfterDenial);
+        // EC and the newer curves.
+        t("KeyPairGenerator EC P-521", OK, () -> gen("EC", new ECGenParameterSpec("secp521r1")));
+        t("KeyAgreement ECDH P-384", OK, () -> agree("EC", new ECGenParameterSpec("secp384r1"), "ECDH"));
+        t("Signature SHA384withECDSA sign + verify, P-384", OK, () -> signVerify("SHA384withECDSA", gen("EC", new ECGenParameterSpec("secp384r1"))));
+        t("Signature SHA224withECDSA (denied in the signatures table)", strict(D), () -> Signature.getInstance("SHA224withECDSA"));
+        if (javaFeature() >= 11) {
+            t("KeyAgreement X25519", OK, () -> agree("X25519", null, "X25519"));
+            t("KeyPairGenerator X448 (not in keymgmt)", strict(D), () -> gen("X448", null));
+            t("Cipher ChaCha20-Poly1305", OK, () -> { Cipher c = Cipher.getInstance("ChaCha20-Poly1305"); c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(new byte[32], "ChaCha20"), new IvParameterSpec(new byte[12])); return c.doFinal(new byte[1]); });
+        }
+        if (javaFeature() >= 15) {
+            t("Signature Ed25519 sign + verify", OK, () -> signVerify("Ed25519", gen("Ed25519", null)));
+            t("KeyPairGenerator Ed448 (not in keymgmt)", strict(D), () -> gen("Ed448", null));
+        }
+        // MACs: hmac rule (min_digest_bits 256) is audit-only.
+        t("Mac HmacSHA1, 32-byte key (hmac rule audit)", OK, () -> { Mac m = Mac.getInstance("HmacSHA1"); m.init(new SecretKeySpec(new byte[32], "HmacSHA1")); return m.doFinal(); });
+        t("Mac HmacSHA512, 64-byte key", OK, () -> { Mac m = Mac.getInstance("HmacSHA512"); m.init(new SecretKeySpec(new byte[64], "HmacSHA512")); return m.doFinal(); });
+        // Application providers are policed by name like the JDK's.
+        Security.addProvider(ownProvider());
+        t("application provider registering MD5", strict(D), () -> MessageDigest.getInstance("MD5", "SuiteOwn"));
+        t("application provider, name not in the registry (default deny)", strict(D), () -> MessageDigest.getInstance("SUITE-HASH", "SuiteOwn"));
+        t("8 threads: SHA-256 always allowed, MD5 always " + (mode.equals("audit") ? "allowed" : "refused"), OK, Suite::threads);
+        if (!closed) {
+            // What applications catch: each refusal is the exception that call already declares.
+            t("refusal type: MessageDigest.getInstance → NoSuchAlgorithmException", A, () -> refusedAs(NoSuchAlgorithmException.class, () -> MessageDigest.getInstance("MD5")));
+            t("refusal type: Cipher.init (ECB) → InvalidKeyException", A, () -> refusedAs(InvalidKeyException.class, () -> sym("AES/ECB/PKCS5Padding", 16, "AES")));
+            t("refusal type: Signature.initSign (RSA-1024) → InvalidKeyException", A, () -> refusedAs(InvalidKeyException.class, () -> { Signature.getInstance("SHA256withRSA").initSign(rsa1024().getPrivate()); return null; }));
+            t("refusal type: PBKDF2 generateSecret → InvalidKeySpecException", A, () -> refusedAs(InvalidKeySpecException.class, () -> pbkdf2("PBKDF2WithHmacSHA256", 1, 16)));
+            t("refusal type: Mac.getInstance(HmacMD5) → NoSuchAlgorithmException", A, () -> refusedAs(NoSuchAlgorithmException.class, () -> Mac.getInstance("HmacMD5")));
+            t("refusal type: weak generated RSA key (e=3) → ProviderException", A, () -> refusedAs(ProviderException.class, () -> gen("RSA", new RSAKeyGenParameterSpec(3072, RSAKeyGenParameterSpec.F0))));
+        }
 
         System.out.println("-- bypass routes");
         t("Provider.Service.newInstance(MessageDigest MD5)", strict(D), () -> spi("MessageDigest", "MD5"));
