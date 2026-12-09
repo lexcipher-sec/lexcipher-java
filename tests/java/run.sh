@@ -95,6 +95,16 @@ strict-dh3072 TLS_DHE_RSA_WITH_AES_256_GCM_SHA384   REFUSED    -Djdk.tls.namedGr
 audit         TLS_DHE_RSA_WITH_AES_256_GCM_SHA384   NEGOTIATED
 PROBES
     grep -q '"op":"java-tls"' "$W/stderr-$v-probe.txt" || { echo "no java-tls audit event for DHE under audit"; fail=1; }
+    # Implicit handshake (no startHandshake() call): on Java 11+ it runs through the private
+    # startHandshake(boolean); the negotiated suite must still be reported.
+    out=$("$ENGINE" run --rm "${USEROPT[@]}" -v "$PWD/$W:/w:z" -w /w -e LEXCIPHER_TEST_POLICY_PATH=/w/audit.bin "$img" \
+      java -Dlexcipher.native=/w/liblexcipher_jni.so -javaagent:/w/lexcipher-agent.jar \
+      -Djdk.tls.server.cipherSuites=TLS_DHE_RSA_WITH_AES_256_GCM_SHA384 -Dprobe.implicit=true \
+      -cp /w/suite DheProbe /w/pki/ </dev/null 2>"$W/stderr-$v-implicit.txt" | head -3)
+    printf '== Temurin %-3s %-14s %-38s %s\n' "$v" audit "implicit handshake" "$out"
+    case "$out" in NEGOTIATED*) ;; *) echo "   expected NEGOTIATED"; fail=1 ;; esac
+    grep -q '"op":"java-tls"' "$W/stderr-$v-implicit.txt" \
+      || { echo "no java-tls audit event for an implicit handshake"; fail=1; }
   fi
 done
 # Alpine: a library that cannot load must say why (wrong libc build, missing libgcc).

@@ -124,6 +124,47 @@ public class Suite {
         return c.doFinal(new byte[1]);
     }
 
+    /** A PBE key that carries its own count and salt (javax.crypto.interfaces.PBEKey). */
+    static final class CountedPbeKey implements javax.crypto.interfaces.PBEKey {
+        final int count;
+        CountedPbeKey(int count) { this.count = count; }
+        public char[] getPassword() { return "p".toCharArray(); }
+        public byte[] getSalt() { return new byte[16]; }
+        public int getIterationCount() { return count; }
+        public String getAlgorithm() { return "PBEWithHmacSHA256AndAES_128"; }
+        public String getFormat() { return "RAW"; }
+        public byte[] getEncoded() { return new byte[] {'p'}; }
+    }
+
+    /** Cipher.init without parameters: the count comes from the key or SunJCE's default (4096). */
+    static byte[] pbeNoParams(SecretKey k) throws Exception {
+        Cipher c = Cipher.getInstance("PBEWithHmacSHA256AndAES_128");
+        c.init(Cipher.ENCRYPT_MODE, k);
+        return c.doFinal(new byte[1]);
+    }
+
+    static SecretKey pbeKeyWithoutCount() throws Exception {
+        return SecretKeyFactory.getInstance("PBEWithHmacSHA256AndAES_128").generateSecret(new PBEKeySpec("p".toCharArray()));
+    }
+
+    /** Signature.update on a non-PSS object after PSS was seen: must stay allowed and unaffected. */
+    static byte[] ecdsaAfterPss() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+        g.initialize(3072);
+        KeyPair rsa = g.generateKeyPair();
+        Signature p = Signature.getInstance("RSASSA-PSS");
+        p.setParameter(new PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 32, 1));
+        p.initSign(rsa.getPrivate());
+        p.update((byte) 1);
+        p.sign();
+        KeyPairGenerator e = KeyPairGenerator.getInstance("EC");
+        e.initialize(new ECGenParameterSpec("secp384r1"));
+        Signature s = Signature.getInstance("SHA384withECDSA");
+        s.initSign(e.generateKeyPair().getPrivate());
+        for (int i = 0; i < 1000; i++) s.update((byte) i);
+        return s.sign();
+    }
+
     static Object spi(String type, String alg) throws Exception {
         for (Provider p : Security.getProviders()) {
             Provider.Service s = p.getService(type, alg);
@@ -325,6 +366,12 @@ public class Suite {
         t("Cipher PBEWithHmacSHA256AndAES_128, PBEParameterSpec 1 iter", strict(D), () -> pbeCipher(1, 16, false));
         t("Cipher PBEWithHmacSHA256AndAES_128, PBEParameterSpec 8B salt", strict(D), () -> pbeCipher(100000, 8, false));
         t("Cipher PBEWithHmacSHA256AndAES_128, AlgorithmParameters 1 it", strict(D), () -> pbeCipher(1, 16, true));
+        // #27 follow-up: no parameters → SunJCE uses the key's count, or 4096 (below 10000).
+        t("Cipher PBEWithHmacSHA256AndAES_128, init without params (default 4096)", strict(D), () -> pbeNoParams(pbeKeyWithoutCount()));
+        t("Cipher PBEWithHmacSHA256AndAES_128, init without params, key count 100000", OK, () -> pbeNoParams(new CountedPbeKey(100000)));
+        t("Cipher PBEWithHmacSHA256AndAES_128, init without params, key count 1000", strict(D), () -> pbeNoParams(new CountedPbeKey(1000)));
+        t("Cipher PBEWithHmacSHA256AndAES_128, PBEParameterSpec count 0 (= 4096)", strict(D), () -> pbeCipher(0, 16, false));
+        t("SHA384withECDSA after RSASSA-PSS was used (PSS map not involved)", OK, Suite::ecdsaAfterPss);
         // Strict: DESede denied, SHA-1 only audited. The refusal must name both parts.
         t("PBEWithSHA1AndDESede: denial also reports the audited SHA-1", OK, () -> {
             try {

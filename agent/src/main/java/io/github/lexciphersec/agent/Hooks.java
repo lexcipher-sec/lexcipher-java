@@ -631,7 +631,35 @@ public final class Hooks {
         }
         if (p == null) return;
         byte[] salt = p.getSalt();
-        enforce(PBKDF2, prf, p.getIterationCount(), salt == null ? -1 : salt.length, "", INVALID_PARAM);
+        // SunJCE treats a count of 0 as its default (PBES2Core / PBEUtil): decide the count used.
+        int n = p.getIterationCount() > 0 ? p.getIterationCount() : PBE_DEFAULT_ITERATIONS;
+        enforce(PBKDF2, prf, n, salt == null ? -1 : salt.length, "", INVALID_PARAM);
+    }
+
+    /** SunJCE's PBES2 defaults when neither the key nor parameters carry them (jdk8u PBES2Core, jdk21u PBEUtil). */
+    static final int PBE_DEFAULT_ITERATIONS = 4096;
+    static final int PBE_DEFAULT_SALT_LEN = 20;
+
+    /**
+     * {@code Cipher.init(opmode, key[, SecureRandom])} for {@code PBEWithHmac*}: no parameters, so
+     * the provider takes the count and salt from a {@link javax.crypto.interfaces.PBEKey}, or uses
+     * its defaults (4096 iterations, 20-byte salt). Decide what will actually be used.
+     */
+    public static void cipherInitNoParams(Object cipher, Object key) {
+        if (inside() || !(key instanceof javax.crypto.SecretKey)) return;
+        String t = ((javax.crypto.Cipher) cipher).getAlgorithm();
+        String prf = pbePrf(t);
+        if (prf == null) prf = pbePrf(Names.transformation(t));
+        if (prf == null) return;
+        int n = PBE_DEFAULT_ITERATIONS;
+        int salt = PBE_DEFAULT_SALT_LEN;
+        if (key instanceof javax.crypto.interfaces.PBEKey) {
+            javax.crypto.interfaces.PBEKey k = (javax.crypto.interfaces.PBEKey) key;
+            if (k.getIterationCount() > 0) n = k.getIterationCount();
+            byte[] s = k.getSalt();
+            if (s != null && s.length > 0) salt = s.length;
+        }
+        enforce(PBKDF2, prf, n, salt, "", INVALID_PARAM);
     }
 
     private static final class PssState {
@@ -693,9 +721,24 @@ public final class Hooks {
         }
     }
 
+    /**
+     * Cheap pre-check before the synchronized {@link #PSS} map: only RSASSA-PSS objects can be in
+     * it. {@code getAlgorithm()} is a field read; no allocation. TLS 1.3 makes {@code pssSeen}
+     * true at the first RSA handshake, so without this every Signature call would take the lock.
+     */
+    private static boolean pssName(Object sig) {
+        String a = ((java.security.Signature) sig).getAlgorithm();
+        if (a == null) return false;
+        if ("1.2.840.113549.1.1.10".equals(a)) return true;
+        for (int i = 0, n = a.length() - 3; i <= n; i++) {
+            if (a.regionMatches(true, i, "PSS", 0, 3)) return true;
+        }
+        return false;
+    }
+
     /** {@code Signature.setParameter}: re-arm RSASSA-PSS digest check on next use. */
     public static void signatureSetParameter(Object sig) {
-        if (!pssSeen || inside()) return;
+        if (!pssSeen || inside() || !pssName(sig)) return;
         PssState st = PSS.get(sig);
         if (st != null) st.checked = false;
     }
@@ -707,7 +750,7 @@ public final class Hooks {
      * parameters cannot be read.
      */
     public static void signatureUse(Object sig) {
-        if (!pssSeen || inside()) return;
+        if (!pssSeen || inside() || !pssName(sig)) return;
         PssState st = PSS.get(sig);
         if (st == null || st.checked) return;
         String md = pssDigest((java.security.Signature) sig);
