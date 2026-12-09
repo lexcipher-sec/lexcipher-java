@@ -1596,6 +1596,43 @@ fn jca(p: &Payload, typ: &str, alg: &str) -> Decision {
     }
 }
 
+/// Rule name shown when a `SecureRandom` refusal is reported only (the agent's default until
+/// `-Dlexcipher.securerandom=enforce`).
+const RAND_AUDIT_ONLY: &str = "table; refused with -Dlexcipher.securerandom=enforce";
+
+/// A `SecureRandom` service, decided by the policy's `rand` table. The agent resolves `DRBG`
+/// to the configured mechanism (`securerandom.drbg.config`) before asking; an unresolved
+/// `DRBG` is the JDK default, Hash_DRBG. With `audit_only`, a refusal is reported as audit.
+pub fn secure_random(p: &Payload, alg: &str, audit_only: bool) -> Decision {
+    let reg = match norm(alg).replace('_', "-").as_str() {
+        "DRBG" | "HASH-DRBG" => Some("HASH-DRBG"),
+        "HMAC-DRBG" => Some("HMAC-DRBG"),
+        "CTR-DRBG" => Some("CTR-DRBG"),
+        // The operating system's generator (/dev/urandom, BCryptGenRandom), read directly.
+        "NATIVEPRNG" | "NATIVEPRNGBLOCKING" | "NATIVEPRNGNONBLOCKING" | "WINDOWS-PRNG" => {
+            Some("SEED-SRC")
+        }
+        // Bouncy Castle's SecureRandom services: SP 800-90A Hash DRBGs.
+        "DEFAULT" | "NONCEANDIV" => Some("HASH-DRBG"),
+        // SHA1PRNG (not an SP 800-90A DRBG), PKCS11, others: the class default.
+        _ => None,
+    };
+    let mut d = table(
+        p,
+        AlgClass::Rand,
+        reg.and_then(|r| lookup(AlgClass::Rand, r)),
+        alg,
+    );
+    if reg.is_some() && !d.alg.eq_ignore_ascii_case(alg) {
+        d.alg = format!("{alg} ({})", d.alg);
+    }
+    if audit_only && d.mode == Mode::Deny {
+        d.mode = Mode::Audit;
+        d.rule = RAND_AUDIT_ONLY;
+    }
+    d
+}
+
 fn tls_protocol(p: &Payload, proto: &str) -> Decision {
     let min = p.tls.min_protocol;
     let v = match proto.to_ascii_uppercase().as_str() {
@@ -1739,6 +1776,7 @@ pub fn decide(p: &Payload, q: &Query) -> Decision {
         Op::Cipher => cipher(p, q.alg, q.a, q.flag("init"), q.flag("aead")),
         Op::Hmac => hmac(p, q.alg, q.a),
         Op::Pbkdf2 => pbkdf2(p, q.alg, u64::try_from(q.a).ok(), usize::try_from(q.b).ok()),
+        Op::Jca if q.purpose() == "SecureRandom" => secure_random(p, q.alg, q.flag("audit-only")),
         Op::Jca => jca(p, q.detail, q.alg),
         Op::Rsa => rsa(p, q, q.a),
         Op::Ec => ec(p, q.alg, q.purpose(), q.kv("md")),

@@ -170,6 +170,9 @@ final class Cli {
             if (f[0].equals("S")) {
                 String cur = Security.getProperty(f[1]);
                 props.append(f[1]).append('=').append(cur == null || cur.trim().isEmpty() ? f[2] : cur.trim() + ", " + f[2]).append('\n');
+            } else if (f[0].equals("E")) {
+                String cur = Security.getProperty(f[1]);
+                if (cur == null || cur.trim().isEmpty()) props.append(f[1]).append('=').append(f[2]).append('\n');
             } else {
                 flags.append("-D").append(f[1]).append('=').append(f[2]).append(' ');
             }

@@ -58,7 +58,7 @@ run() { # <image> <java> <policy.bin> <suite mode> [extra java options]
 fail=0
 for v in $VERSIONS; do
   img=$(image "$v")
-  for case in "strict.bin strict" "strict.bin strict-noupgrade -Dlexcipher.rsa.upgrade=false" "audit.bin audit" "wrongkey.bin closed"; do
+  for case in "strict.bin strict" "strict.bin strict-noupgrade -Dlexcipher.rsa.upgrade=false -Dlexcipher.securerandom=enforce" "audit.bin audit" "wrongkey.bin closed"; do
     set -- $case
     printf '== Temurin %-3s %-6s %-17s ' "$v" "$FLAVOR" "$2"
     if out=$(run "$img" "$v" "$@"); then
@@ -72,6 +72,9 @@ for v in $VERSIONS; do
   printf '== Temurin %-3s audit events: %s\n' "$v" "$n"
   [ "$n" -ge 10 ] || { echo "too few audit events"; fail=1; }
   grep -q '"op":"java-x509"' "$W/stderr-$v-audit.txt" || { echo "no java-x509 audit event"; fail=1; }
+  # SecureRandom: SHA1PRNG reported under strict (audit only by default), refused with enforce.
+  grep -q 'SHA1PRNG' "$W/stderr-$v-strict.txt" || { echo "no SecureRandom audit event for SHA1PRNG under strict"; fail=1; }
+  grep -q 'SHA1PRNG' "$W/stderr-$v-strict-noupgrade.txt" || { echo "no SecureRandom deny event for SHA1PRNG under enforce"; fail=1; }
   # TLS 1.2 finite-field DH, decided by the policy even though JSSE does the DH itself. The
   # server offers one suite (jdk.tls.server.cipherSuites, read by the JDK); the client keeps
   # the JDK defaults. <policy> <server suite> <expected> [JVM options]

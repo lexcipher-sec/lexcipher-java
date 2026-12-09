@@ -340,3 +340,29 @@ fn layer1_disables_tls_rsa_key_transport_suites_explicitly() {
         "{out}"
     );
 }
+
+#[test]
+fn layer1_picks_a_drbg_mechanism_the_policy_accepts() {
+    let rand = |n: &str| registry::lookup(AlgClass::Rand, n).unwrap().idx;
+    // Hash_DRBG (the JDK default) allowed: nothing to configure.
+    let ok = builder()
+        .alg_idx(AlgClass::Rand, rand("HASH-DRBG"), AlgMode::Allow)
+        .unwrap();
+    assert!(!layer1::render(ok.payload()).contains("securerandom"));
+    // Only HMAC_DRBG allowed: DRBG is configured to it.
+    let hmac = builder()
+        .alg_idx(AlgClass::Rand, rand("HMAC-DRBG"), AlgMode::Allow)
+        .unwrap();
+    assert!(
+        layer1::render(hmac.payload()).contains("E securerandom.drbg.config HMAC_DRBG\n"),
+        "{}",
+        layer1::render(hmac.payload())
+    );
+    // Only CTR_DRBG allowed.
+    let ctr = builder()
+        .alg_idx(AlgClass::Rand, rand("CTR-DRBG"), AlgMode::Allow)
+        .unwrap();
+    assert!(layer1::render(ctr.payload()).contains("E securerandom.drbg.config CTR_DRBG\n"));
+    // No DRBG allowed: left to Layer 2, which refuses DRBG.
+    assert!(!layer1::render(builder().payload()).contains("securerandom"));
+}

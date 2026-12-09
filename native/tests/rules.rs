@@ -903,3 +903,76 @@ fn x509_chain_signature_digests() {
         Mode::Allow
     );
 }
+
+#[test]
+fn securerandom_is_decided_by_the_rand_table() {
+    let mut b = base_policy();
+    for n in ["HASH-DRBG", "HMAC-DRBG", "SEED-SRC"] {
+        let i = registry::lookup(AlgClass::Rand, n).unwrap().idx;
+        b = b.alg_idx(AlgClass::Rand, i, AlgMode::Allow).unwrap();
+    }
+    let ctr = registry::lookup(AlgClass::Rand, "CTR-DRBG").unwrap().idx;
+    b = b.alg_idx(AlgClass::Rand, ctr, AlgMode::Deny).unwrap();
+    let p = b.payload();
+    let q = |alg: &'static str, detail: &'static str| {
+        decide(
+            p,
+            &Query {
+                op: Op::Jca,
+                alg,
+                a: 0,
+                b: 0,
+                detail,
+            },
+        )
+    };
+    for alg in [
+        "DRBG",
+        "Hash_DRBG",
+        "HMAC_DRBG",
+        "HASH-DRBG",
+        "NativePRNG",
+        "NativePRNGNonBlocking",
+        "NativePRNGBlocking",
+        "Windows-PRNG",
+        "DEFAULT",
+        "NONCEANDIV",
+    ] {
+        assert_eq!(q(alg, "SecureRandom").mode, Mode::Allow, "{alg}");
+    }
+    let d = q("NativePRNG", "SecureRandom");
+    assert_eq!(d.mode, Mode::Allow);
+    // Explicitly denied mechanism, and names outside the registry (class default: deny).
+    for alg in ["CTR_DRBG", "SHA1PRNG", "PKCS11"] {
+        let d = q(alg, "SecureRandom");
+        assert_eq!(d.mode, Mode::Deny, "{alg}");
+        assert!(d.message().contains(alg), "{}", d.message());
+    }
+    assert!(q("CTR_DRBG", "SecureRandom").message().contains("CTR-DRBG"));
+    // Audit-only (the agent's default): the refusal is reported, not enforced.
+    let d = q("SHA1PRNG", "SecureRandom;audit-only");
+    assert_eq!(d.mode, Mode::Audit);
+    assert!(d.message().contains("-Dlexcipher.securerandom=enforce"), "{}", d.message());
+    assert_eq!(q("NativePRNG", "SecureRandom;audit-only").mode, Mode::Allow);
+}
+
+#[test]
+fn securerandom_with_an_allowing_default_and_an_empty_rand_table() {
+    // dev-style policy: default allow, nothing listed for rand → everything allowed.
+    let p = PolicyBuilder::new("dev", 1, Backend::Default)
+        .unwrap()
+        .default_action(AlgMode::Allow);
+    for alg in ["SHA1PRNG", "DRBG", "NativePRNG"] {
+        let d = decide(
+            p.payload(),
+            &Query {
+                op: Op::Jca,
+                alg,
+                a: 0,
+                b: 0,
+                detail: "SecureRandom",
+            },
+        );
+        assert_eq!(d.mode, Mode::Allow, "{alg}");
+    }
+}

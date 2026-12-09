@@ -340,7 +340,19 @@ public class Suite {
         t("MessageDigest OID 1.2.840.113549.2.5 (MD5)", strict(D), () -> MessageDigest.getInstance("1.2.840.113549.2.5"));
         t("MessageDigest MD2", strict(D), () -> MessageDigest.getInstance("MD2"));
         t("UUID.nameUUIDFromBytes (MD5 in java.util)", strict(D), () -> UUID.nameUUIDFromBytes(new byte[1]));
-        t("SecureRandom, SHA1PRNG (JDK internal)", A, () -> { new SecureRandom().nextInt(); SecureRandom.getInstance("SHA1PRNG").nextInt(); return null; });
+        // SecureRandom: the policy's rand table. SHA1PRNG is not an SP 800-90A DRBG; it is refused
+        // only with -Dlexcipher.securerandom=enforce (run as strict-noupgrade), reported otherwise.
+        // Without a valid policy (closed) randomness keeps working.
+        boolean randEnforce = "enforce".equals(System.getProperty("lexcipher.securerandom"));
+        E rnd = randEnforce && mode.startsWith("strict") ? D : A;
+        t("new SecureRandom() (platform source: SEED-SRC)", A, () -> { SecureRandom r = new SecureRandom(); r.nextInt(); return r.getAlgorithm(); });
+        t("SecureRandom.getInstance(SHA1PRNG)" + (randEnforce ? " (enforce)" : " (audit only)"), rnd, () -> { SecureRandom.getInstance("SHA1PRNG").nextInt(); return null; });
+        t("SecureRandom.getInstance(NativePRNGNonBlocking)", A, () -> { SecureRandom.getInstance("NativePRNGNonBlocking").nextInt(); return null; });
+        t("SecureRandom.getInstanceStrong()", A, () -> { SecureRandom r = SecureRandom.getInstanceStrong(); r.nextInt(); return r.getAlgorithm(); });
+        if (javaFeature() >= 9) t("SecureRandom.getInstance(DRBG) (Hash_DRBG)", A, () -> { SecureRandom.getInstance("DRBG").nextInt(); return null; });
+        t("SecureRandom.getInstance(DEFAULT, BC) (BC Hash DRBG)", A, () -> { SecureRandom.getInstance("DEFAULT", "BC").nextInt(); return null; });
+        t("SecureRandom SHA1PRNG via Provider.Service.newInstance", rnd, () -> spi("SecureRandom", "SHA1PRNG"));
+        t("JDK internals keep their randomness (RSA keygen inside SunRsaSign)", OK, () -> bits(rsaGen("SunRsaSign", 3072)));
         t("Cipher AES/GCM 128", OK, () -> { Cipher c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(new byte[16], "AES"), new GCMParameterSpec(128, new byte[12])); return c.doFinal(new byte[1]); });
         t("Cipher AES/ECB (ECB not allowed)", strict(D), () -> { Cipher.getInstance("AES/ECB/PKCS5Padding").init(Cipher.ENCRYPT_MODE, new SecretKeySpec(new byte[16], "AES")); return null; });
         t("Cipher AES (no mode = ECB) init", strict(D), () -> { Cipher.getInstance("AES").init(Cipher.ENCRYPT_MODE, new SecretKeySpec(new byte[16], "AES")); return null; });
