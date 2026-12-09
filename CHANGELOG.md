@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- P-521 keys were refused on every JCA path (key generation, ECDSA, ECDH) even where the policy
+  allows P-521. The agent identifies a JCA curve by its group order, and the P-521 order in the
+  curve table had one hex digit too many, so no P-521 key matched and it fell through to an
+  unknown curve. A test now checks every curve of the table against its published order.
+
 ## [0.1.0-alpha.5] - 2026-12-09
 
 ### Fixed
