@@ -86,6 +86,13 @@ public final class Hooks {
     private static final ConcurrentHashMap<String, String> CIPHER_128 = new ConcurrentHashMap<String, String>();
     private static final ConcurrentHashMap<String, String> CIPHER_192 = new ConcurrentHashMap<String, String>();
     private static final ConcurrentHashMap<String, String> CIPHER_256 = new ConcurrentHashMap<String, String>();
+    /** Fast-path decision caches for {@code Mac.init}, by key length in bytes (0..128). */
+    private static final ConcurrentHashMap<String, String>[] HMAC_BY_LEN = newMaps(129);
+
+    @SuppressWarnings("unchecked")
+    private static ConcurrentHashMap<String, String>[] newMaps(int n) {
+        return (ConcurrentHashMap<String, String>[]) new ConcurrentHashMap<?, ?>[n];
+    }
 
     static {
         String[] fqcns = {
@@ -216,6 +223,14 @@ public final class Hooks {
      */
     private static ConcurrentHashMap<String, String> fastMap(int op, long a, long b, String detail) {
         if (op == JCA && a == 0L && b == 0L) return JCA_CACHE.get(detail);
+        if (op == HMAC && b == 0L && a >= 0L && a < HMAC_BY_LEN.length && "".equals(detail)) {
+            ConcurrentHashMap<String, String> m = HMAC_BY_LEN[(int) a];
+            if (m == null) {
+                m = new ConcurrentHashMap<String, String>();
+                HMAC_BY_LEN[(int) a] = m;
+            }
+            return m;
+        }
         if (op == CIPHER && b == 0L && "init".equals(detail)) {
             if (a == 128L) return CIPHER_128;
             if (a == 192L) return CIPHER_192;
@@ -391,9 +406,13 @@ public final class Hooks {
         }
     };
 
-    /** Decide one query for a JCA / JDK call site. */
-    static void enforce(int op, String alg, long a, long b, String detail, Denial denial) {
-        if (inside()) return;
+    /**
+     * Decide one query for a JCA / JDK call site. Returns {@code true} for an allow with nothing
+     * to report: that answer depends only on the policy and the query, never on the caller, so
+     * a hook may remember it (see {@link #allowGen}).
+     */
+    static boolean enforce(int op, String alg, long a, long b, String detail, Denial denial) {
+        if (inside()) return false;
         String err = policyError;
         if (err == null) {
             ConcurrentHashMap<String, String> fast = fastMap(op, a, b, detail);
@@ -410,24 +429,58 @@ public final class Hooks {
                     if (fast.size() >= 2048) fast.clear();
                     fast.put(alg, r);
                 }
-                if (r.isEmpty()) return; // zero-allocation allow fast path
+                if (r.isEmpty()) return true; // zero-allocation allow fast path
                 boolean audit = r.charAt(0) == 'A';
                 CacheKey key = audit ? cacheKey(op, alg, a, b, detail) : null;
-                if (audit && auditDeduped(key)) return;
-                if (jdkInternal()) return;
+                if (audit && auditDeduped(key)) return false;
+                if (jdkInternal()) return false;
                 if (audit) markAuditSeen(key);
                 act(r, op, alg, a, b, detail, denial, false);
-                return;
+                return false;
             }
         }
         CacheKey key = cacheKey(op, alg, a, b, detail);
         String r = checkKey(key, op, alg, a, b, detail);
-        if (r == null) return;
+        if (r == null) return err == null;
         boolean audit = r.charAt(0) == 'A';
-        if (audit && auditDeduped(key)) return;
-        if (jdkInternal()) return;
+        if (audit && auditDeduped(key)) return false;
+        if (jdkInternal()) return false;
         if (audit) markAuditSeen(key);
         act(r, op, alg, a, b, detail, denial, false);
+        return false;
+    }
+
+    // ------------------------------------------------------------------ remembered allows
+
+    /**
+     * Generation of the remembered allows below. An allow depends on the policy (loaded once)
+     * and on the installed providers (a name resolves to a provider's service), so
+     * {@link #providersChanged} starts a new generation and every remembered allow is decided
+     * again. Each remembered allow is used only while {@link #policyError} is {@code null}: a
+     * policy error found later (a hook that could not be added) refuses everything again.
+     */
+    private static volatile int allowGen;
+    /** Allowed {@code Provider.Service} objects (identity: Service does not override equals). */
+    private static final ConcurrentHashMap<Object, Integer> SERVICE_OK = new ConcurrentHashMap<Object, Integer>();
+    /** Allowed {@code SecureRandom} services: {generation, mechanism decided}. */
+    private static final ConcurrentHashMap<Object, Object[]> RAND_OK = new ConcurrentHashMap<Object, Object[]>();
+    /** Allowed {@code getInstance} names, per engine class. */
+    private static final ConcurrentHashMap<String, ConcurrentHashMap<String, Integer>> GET_INSTANCE_OK =
+        new ConcurrentHashMap<String, ConcurrentHashMap<String, Integer>>();
+    /** SPI classes whose direct construction is allowed: the generation, or -1. Held by the class. */
+    private static final ClassValue<int[]> SPI_OK = new ClassValue<int[]>() {
+        @Override
+        protected int[] computeValue(Class<?> c) {
+            return new int[] {-1};
+        }
+    };
+
+    private static boolean remembered(Integer gen) {
+        return gen != null && gen.intValue() == allowGen && policyError == null;
+    }
+
+    private static void remember(ConcurrentHashMap<?, ?> m, int size) {
+        if (m.size() >= size) m.clear();
     }
 
     private static void act(String r, int op, String alg, long a, long b, String detail, Denial denial, boolean quiet) {
@@ -452,15 +505,28 @@ public final class Hooks {
 
     /** {@code Provider.Service.newInstance}: every JCA {@code getInstance} ends here. */
     public static void service(Object svc) {
-        if (inside()) return;
+        if (remembered(SERVICE_OK.get(svc)) || inside()) return;
+        int gen = allowGen;
         Provider.Service s = (Provider.Service) svc;
         String type = s.getType();
         if (!TYPES.contains(type)) return;
         if (RAND.equals(type)) {
-            secureRandom(Names.serviceName(s));
+            // Remembered with the mechanism it was decided for: "DRBG" follows
+            // securerandom.drbg.config, which may change.
+            Object[] seen = RAND_OK.get(svc);
+            String alg = Names.serviceName(s);
+            String mech = policyError == null && alg != null ? drbg(alg) : null;
+            if (seen != null && remembered((Integer) seen[0]) && mech != null && mech.equals(seen[1])) return;
+            if (secureRandom(alg) && mech != null) {
+                remember(RAND_OK, 1024);
+                RAND_OK.put(svc, new Object[] {gen, mech});
+            }
             return;
         }
-        enforce(JCA, Names.serviceName(s), 0, 0, type, NO_SUCH_ALG);
+        if (enforce(JCA, Names.serviceName(s), 0, 0, type, NO_SUCH_ALG)) {
+            remember(SERVICE_OK, 4096);
+            SERVICE_OK.put(svc, gen);
+        }
     }
 
     /**
@@ -468,23 +534,33 @@ public final class Hooks {
      * service). Without a valid policy randomness keeps working: refusing it would stop the
      * JVM's own TLS and key generation too.
      */
-    static void secureRandom(String alg) {
-        if (policyError != null || alg == null) return;
-        enforce(JCA, drbg(alg), 0, 0, randEnforce ? RAND : RAND_AUDIT, NO_SUCH_ALG);
+    static boolean secureRandom(String alg) {
+        if (policyError != null || alg == null) return false;
+        return enforce(JCA, drbg(alg), 0, 0, randEnforce ? RAND : RAND_AUDIT, NO_SUCH_ALG);
     }
 
     /** {@code DRBG} → the mechanism {@code securerandom.drbg.config} selects (default Hash_DRBG). */
     static String drbg(String alg) {
         if (!"DRBG".equalsIgnoreCase(alg)) return alg;
         String cfg = Security.getProperty("securerandom.drbg.config");
+        Object[] last = lastDrbg;
+        if (last != null && last[0] == cfg) return (String) last[1];
+        String mech = "HASH_DRBG";
         if (cfg != null) {
             for (String t : cfg.split(",")) {
                 String m = t.trim().toUpperCase(Locale.ROOT);
-                if (m.equals("HASH_DRBG") || m.equals("HMAC_DRBG") || m.equals("CTR_DRBG")) return m;
+                if (m.equals("HASH_DRBG") || m.equals("HMAC_DRBG") || m.equals("CTR_DRBG")) {
+                    mech = m;
+                    break;
+                }
             }
         }
-        return "HASH_DRBG";
+        lastDrbg = new Object[] {cfg, mech};
+        return mech;
     }
+
+    /** The last {@code securerandom.drbg.config} read and its mechanism (same string object: same answer). */
+    private static volatile Object[] lastDrbg;
 
     /**
      * Static {@code getInstance(name, ...)} of an engine class. {@code Signature}, {@code Mac}
@@ -492,24 +568,36 @@ public final class Hooks {
      * until {@code init}; the name is decided here, at the call the application made.
      */
     public static void getInstance(String engineClass, String alg) {
-        if (inside() || alg == null) return;
+        if (alg == null) return;
+        ConcurrentHashMap<String, Integer> ok = GET_INSTANCE_OK.get(engineClass);
+        if (ok != null && remembered(ok.get(alg)) || inside()) return;
+        int gen = allowGen;
         String type = ENGINE_TYPES.get(engineClass);
         if (type == null) {
             type = engineClass.substring(engineClass.lastIndexOf('.') + 1);
             if (!TYPES.contains(type)) return;
         }
-        if ("Cipher".equals(type)) {
-            cipherGetInstance(alg);
-            return;
+        // SecureRandom is not remembered: "DRBG" follows securerandom.drbg.config.
+        boolean allowed = "Cipher".equals(type) ? cipherAllowed(alg)
+            : enforce(JCA, Names.resolve(type, alg), 0, 0, type, NO_SUCH_ALG) && !RAND.equals(type);
+        if (!allowed) return;
+        if (ok == null) {
+            ConcurrentHashMap<String, Integer> fresh = new ConcurrentHashMap<String, Integer>();
+            ok = GET_INSTANCE_OK.putIfAbsent(engineClass, fresh);
+            if (ok == null) ok = fresh;
         }
-        enforce(JCA, Names.resolve(type, alg), 0, 0, type, NO_SUCH_ALG);
+        remember(ok, 2048);
+        ok.put(alg, gen);
     }
 
     /** {@code Cipher.getInstance(transformation, ...)}: the mode and padding. */
     public static void cipherGetInstance(String transformation) {
         if (inside() || transformation == null) return;
-        String t = Names.transformation(transformation);
-        enforce(JCA, t, 0, 0, "Cipher", NO_SUCH_ALG);
+        cipherAllowed(transformation);
+    }
+
+    private static boolean cipherAllowed(String transformation) {
+        return enforce(JCA, Names.transformation(transformation), 0, 0, "Cipher", NO_SUCH_ALG);
     }
 
     /** {@code SSLContext.getInstance(protocol, ...)}. */
@@ -599,9 +687,13 @@ public final class Hooks {
 
     /** An SPI object constructed directly (reflection, {@code new}) instead of via a service. */
     public static void spi(Object spi) {
-        if (inside()) return;
+        int gen = allowGen;
+        int[] ok = SPI_OK.get(spi.getClass());
+        if (ok[0] == gen && policyError == null || inside()) return;
         String[] ta = Names.spiService(spi.getClass());
-        if (ta != null) enforce(JCA, ta[1], 0, 0, ta[0], SECURITY);
+        // Also a class that is no provider's service (MessageDigest's own wrapper extends
+        // MessageDigestSpi): a provider added later starts a new generation.
+        if (ta == null || enforce(JCA, ta[1], 0, 0, ta[0], SECURITY)) ok[0] = gen;
     }
 
     private static int bits(BigInteger n) {
@@ -875,7 +967,7 @@ public final class Hooks {
     public static void macInit(Object mac, Object key) {
         if (inside() || !(key instanceof Key)) return;
         String alg = ((javax.crypto.Mac) mac).getAlgorithm();
-        if (!alg.toUpperCase(Locale.ROOT).startsWith("HMAC")) return;
+        if (!alg.regionMatches(true, 0, "HMAC", 0, 4)) return;
         byte[] k = ((Key) key).getEncoded();
         enforce(HMAC, alg, k == null ? -1 : k.length, 0, "", INVALID_KEY);
     }
@@ -1338,6 +1430,7 @@ public final class Hooks {
 
     /** {@code Security.addProvider / insertProviderAt / removeProvider}: invalidate provider caches. */
     public static void providersChanged() {
+        allowGen++;
         cachedProviders = null;
         Names.clearProviderCaches();
     }

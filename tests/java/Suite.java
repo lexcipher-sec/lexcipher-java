@@ -321,6 +321,35 @@ public class Suite {
         protected void engineReset() { }
     }
 
+    /** A MessageDigest class no provider names yet; {@link #lateProvider} registers it as MD5 later. */
+    public static final class LateDigest extends MessageDigest {
+        public LateDigest() { super("MD5"); }
+        protected void engineUpdate(byte b) { }
+        protected void engineUpdate(byte[] b, int off, int len) { }
+        protected byte[] engineDigest() { return new byte[16]; }
+        protected void engineReset() { }
+    }
+
+    @SuppressWarnings("deprecation")
+    static Provider lateProvider() {
+        Provider p = new Provider("SuiteLate", 1.0, "provider added after its class was used") { };
+        p.put("MessageDigest.MD5", LateDigest.class.getName());
+        return p;
+    }
+
+    /** {@code n} allowed calls: the agent remembers an allowed answer after the first. */
+    static Object warm(int n) throws Exception {
+        Mac m = Mac.getInstance("HmacSHA256");
+        SecretKeySpec k = new SecretKeySpec(new byte[32], "HmacSHA256");
+        for (int i = 0; i < n; i++) {
+            MessageDigest.getInstance("SHA-256");
+            Cipher.getInstance("AES/GCM/NoPadding");
+            Signature.getInstance("SHA256withECDSA");
+            m.init(k);
+        }
+        return n + " rounds";
+    }
+
     @SuppressWarnings("deprecation")
     static Provider ownProvider() {
         Provider p = new Provider("SuiteOwn", 1.0, "application provider") { };
@@ -629,6 +658,29 @@ public class Suite {
         t("application provider registering MD5", strict(D), () -> MessageDigest.getInstance("MD5", "SuiteOwn"));
         t("application provider, name not in the registry (default deny)", strict(D), () -> MessageDigest.getInstance("SUITE-HASH", "SuiteOwn"));
         t("8 threads: SHA-256 always allowed, MD5 always " + (mode.equals("audit") ? "allowed" : "refused"), OK, Suite::threads);
+        // Remembered allows: an allowed answer is remembered, a refusal never is, and a
+        // provider change decides every remembered answer again.
+        t("5000 allowed rounds (SHA-256, AES/GCM, SHA256withECDSA, HmacSHA256 init)", OK, () -> warm(5000));
+        t("after 5000 allowed rounds: MessageDigest MD5", strict(D), () -> MessageDigest.getInstance("MD5"));
+        t("after 5000 allowed rounds: MessageDigest MD5 again", strict(D), () -> MessageDigest.getInstance("MD5"));
+        t("after 5000 allowed rounds: Cipher AES/ECB", strict(D), () -> Cipher.getInstance("AES/ECB/PKCS5Padding"));
+        t("after 5000 allowed rounds: Mac HmacSHA256, 4-byte key (audit)", OK, () -> { Mac m = Mac.getInstance("HmacSHA256"); m.init(new SecretKeySpec(new byte[4], "HmacSHA256")); return m.doFinal(); });
+        t("after 5000 allowed rounds: Mac HmacMD5", strict(D), () -> { Mac m = Mac.getInstance("HmacMD5"); m.init(new SecretKeySpec(new byte[32], "HmacMD5")); return m.doFinal(); });
+        t("after 5000 allowed rounds: SHA1withRSA (audit)", OK, () -> Signature.getInstance("SHA1withRSA"));
+        t("after 5000 allowed rounds: new OwnDigest() (MD5 in an application provider)", strict(D), () -> new OwnDigest());
+        t("new LateDigest(): no provider names the class yet", A, () -> { new LateDigest(); return new LateDigest(); });
+        Security.addProvider(lateProvider());
+        t("new LateDigest() after a provider registers it as MD5", strict(D), () -> new LateDigest());
+        Security.removeProvider("SuiteLate");
+        t("MessageDigest SHA-256 after providers changed", OK, () -> MessageDigest.getInstance("SHA-256").digest(new byte[1]));
+        if (javaFeature() >= 9) {
+            // securerandom.drbg.config picks the mechanism "DRBG" stands for: a change is decided again.
+            String drbg = Security.getProperty("securerandom.drbg.config");
+            t("SecureRandom DRBG, 200 times", A, () -> { for (int i = 0; i < 200; i++) SecureRandom.getInstance("DRBG"); return SecureRandom.getInstance("DRBG").nextInt(); });
+            Security.setProperty("securerandom.drbg.config", "CTR_DRBG");
+            t("SecureRandom DRBG after securerandom.drbg.config=CTR_DRBG", A, () -> SecureRandom.getInstance("DRBG").nextInt());
+            Security.setProperty("securerandom.drbg.config", drbg == null ? "" : drbg);
+        }
         if (!closed) {
             // What applications catch: each refusal is the exception that call already declares.
             t("refusal type: MessageDigest.getInstance → NoSuchAlgorithmException", A, () -> refusedAs(NoSuchAlgorithmException.class, () -> MessageDigest.getInstance("MD5")));
