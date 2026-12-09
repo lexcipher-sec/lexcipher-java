@@ -30,6 +30,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.RSAKeyGenParameterSpec;
 import java.util.Arrays;
+import javax.crypto.interfaces.DHKey;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -55,7 +56,7 @@ public final class Hooks {
 
     // Operation codes: keep in sync with native/src/decide.rs `Op`.
     static final int DIGEST = 1, CIPHER = 2, HMAC = 3, PBKDF2 = 4, JCA = 5, RSA = 6, EC = 7,
-        BC = 8, BC_PRIMITIVE = 9, TLS_PROTOCOL = 10, TLS_CIPHER = 11, X509 = 12;
+        BC = 8, BC_PRIMITIVE = 9, TLS_PROTOCOL = 10, TLS_CIPHER = 11, X509 = 12, DH = 13;
 
     /** Set by {@link Installer}: without a policy every decision is deny. */
     static volatile String policyError = "agent not initialised";
@@ -972,10 +973,17 @@ public final class Hooks {
         enforce(HMAC, alg, k == null ? -1 : k.length, 0, "", INVALID_KEY);
     }
 
-    /** {@code KeyAgreement.init(key, ...)}: the curve. */
+    /** {@code KeyAgreement.init(key, ...)}: the curve, or the size of a DH prime. */
     public static void agreementInit(Object key) {
         if (inside()) return;
         if (key instanceof ECKey) enforce(EC, curve((ECKey) key), 0, 0, "AGREEMENT", INVALID_KEY);
+        else if (key instanceof DHKey) enforce(DH, "DH", dhBits((DHKey) key), 0, "AGREEMENT", INVALID_KEY);
+    }
+
+    /** Size of the prime {@code p} of a finite-field DH key (0 = no parameters). */
+    private static int dhBits(DHKey key) {
+        javax.crypto.spec.DHParameterSpec ps = key.getParams();
+        return ps == null || ps.getP() == null ? 0 : ps.getP().bitLength();
     }
 
     private static String pbePrf(String alg) {
@@ -1011,6 +1019,8 @@ public final class Hooks {
             enforce(RSA, "RSA", bits(((RSAPublicKey) pub).getModulus()), rsaExponent(pub), "KEYGEN", PROVIDER);
         } else if (pub instanceof ECKey) {
             enforce(EC, curve((ECKey) pub), 0, 0, "KEYGEN", PROVIDER);
+        } else if (pub instanceof DHKey) {
+            enforce(DH, "DH", dhBits((DHKey) pub), 0, "KEYGEN", PROVIDER);
         }
     }
 

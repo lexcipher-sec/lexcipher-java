@@ -2,7 +2,7 @@
 use lexcipher_format::builder::PolicyBuilder;
 use lexcipher_format::layout::{AlgSet, PAYLOAD_LEN};
 use lexcipher_format::registry::{self, AlgClass};
-use lexcipher_format::{AlgMode, Backend, RsaOp, RuleMode, SigAlg};
+use lexcipher_format::{AlgMode, Backend, DhOp, RsaOp, RuleMode, SigAlg};
 use lexcipher_jni::{layer1, policy};
 use p384::ecdsa::{Signature, SigningKey, signature::Signer};
 use p384::pkcs8::DecodePrivateKey;
@@ -248,6 +248,46 @@ fn layer1_dhe_follows_the_dh_tables_and_the_ffdhe_groups() {
             .any(|l| l == "D jdk.tls.ephemeralDHKeySize 3072"),
         "{out}"
     );
+
+    // An enforced dh.keyexch raises the floor above the smallest group...
+    let out = layer1::render(
+        dh_allowed()
+            .tls(
+                groups(&["ffdhe2048", "ffdhe4096"]),
+                sigalgs(),
+                12,
+                RuleMode::Enforce,
+            )
+            .dh(DhOp::KeyExch, 3072, 0, RuleMode::Enforce)
+            .payload(),
+    );
+    assert!(has(&tls_line(&out), "DH keySize < 3072"), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l == "D jdk.tls.ephemeralDHKeySize 3072"),
+        "{out}"
+    );
+    // ...and applies without a TLS rule too (JSSE's DH never reaches the hooks).
+    let out = layer1::render(
+        dh_allowed()
+            .dh(DhOp::KeyExch, 4096, 0, RuleMode::Enforce)
+            .payload(),
+    );
+    assert!(has(&tls_line(&out), "DH keySize < 4096"), "{out}");
+    // A smaller dh.keyexch does not lower the groups' floor; audit adds nothing.
+    let out = layer1::render(
+        dh_allowed()
+            .tls(groups(&["ffdhe4096"]), sigalgs(), 12, RuleMode::Enforce)
+            .dh(DhOp::KeyExch, 2048, 0, RuleMode::Enforce)
+            .payload(),
+    );
+    assert!(has(&tls_line(&out), "DH keySize < 4096"), "{out}");
+    let out = layer1::render(
+        dh_allowed()
+            .dh(DhOp::KeyExch, 4096, 0, RuleMode::Audit)
+            .payload(),
+    );
+    assert!(!tls_line(&out).contains("DH"), "{out}");
 
     // TLS rule in audit: the JDK cannot audit, so no DH size limit from the groups.
     let out = layer1::render(

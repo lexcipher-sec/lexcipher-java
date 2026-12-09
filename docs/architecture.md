@@ -164,9 +164,9 @@ whatever provider or API the application uses.
 | Cipher keys | `Cipher.init` | key size and the mode actually used (`getInstance("AES")` means ECB) |
 | Signature keys | `Signature.initSign` / `initVerify` | RSA modulus size, EC curve |
 | MAC keys | `Mac.init` | HMAC key length |
-| Key agreement | `KeyAgreement.init` | EC curve (DH: allowed or not, by the tables; see § 4.6 for TLS) |
+| Key agreement | `KeyAgreement.init` | EC curve; DH prime size against `dh.keyexch` (see § 4.6 for TLS) |
 | PBKDF2 | `SecretKeyFactory.generateSecret(PBEKeySpec)` | iterations, salt length, PRF |
-| Key pairs | `KeyPairGenerator.initialize` / `generateKeyPair` | size and curve of the key actually generated |
+| Key pairs | `KeyPairGenerator.initialize` / `generateKeyPair` | size and curve of the key actually generated; DH prime size against `dh.keygen` |
 | TLS cipher suites | `setEnabledCipherSuites` on every `SSLSocket` / `SSLServerSocket` / `SSLEngine`, `SSLParameters.setCipherSuites` | each suite by its parts (key exchange, signature, cipher, MAC); denied suites are removed from the list, audited ones reported; an empty result fails the call |
 | Bouncy Castle (any package, shaded too) | `CryptoServicesRegistrar.checkConstraints` | BC reports every service with its name, purpose and security strength |
 | Bouncy Castle primitives | constructors / `init` of every class in `crypto.digests`, `crypto.engines`, `crypto.macs` | direct use of the lightweight API (`new SHA1Digest()`) |
@@ -323,10 +323,12 @@ so the JDK's TLS and certificate path validation follow it natively. Only `deny`
   JDK-internal, and it keeps DHE suites when `jdk.tls.namedGroups` has no FFDHE group
   ("non-FFDHE compatible mode", with parameters of its own). Layer 1 therefore adds `DHE` to
   `jdk.tls.disabledAlgorithms` when the tables deny DH, or when the enforced `tls.groups` has
-  no `ffdhe*` group. With `ffdhe*` groups it adds `DH keySize < <smallest group>` and sets
-  `jdk.tls.ephemeralDHKeySize` to that size (unless the application set it), because a DHE
-  server falls back to its own parameters when the client offers no FFDHE group. Outside TLS
-  the policy has no DH size rule: DH is allowed or denied as a whole;
+  no `ffdhe*` group. With `ffdhe*` groups it adds `DH keySize < <floor>` and sets
+  `jdk.tls.ephemeralDHKeySize` to the floor (unless the application set it), because a DHE
+  server falls back to its own parameters when the client offers no FFDHE group. The floor is
+  the smallest allowed group, or the enforced `dh.keyexch.min_bits` when that is higher. Outside
+  TLS, `KeyPairGenerator` and `KeyAgreement` check the prime size against `dh.keygen` and
+  `dh.keyexch` (`java-dh` events);
 - RSA key-transport suites (`TLS_RSA_WITH_*`): when `asym_ciphers` denies `RSA` or enforced
   `rsa.asym_cipher` excludes `pkcs1`, Layer 1 adds the `TLS_RSA_WITH_*` suites explicitly to
   `jdk.tls.disabledAlgorithms`. Current Java 11+ builds already disable `TLS_RSA_*` in their

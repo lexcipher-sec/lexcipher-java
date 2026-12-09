@@ -1,5 +1,6 @@
 # Test policy: "strict" with finite-field DH allowed in TLS from 3072 bits only (ffdhe3072,
-# ffdhe4096). Used by the TLS 1.2 DHE probes in tests/java/run.sh.
+# ffdhe4096) and DH keys of 3072..8192 bits outside TLS. Used by the TLS 1.2 DHE probes and
+# the Suite run in mode strict-dh3072 (tests/java/run.sh).
 # Based on the lexcipher-openssl "strict" example. Deny by default, TLS 1.2+, PQC-ready groups, RSA keys >= 3072,
 # SHA-1 kept for verification only (audited). A starting point, not a compliance claim:
 # map each rule to the standard you follow and adjust.
@@ -62,14 +63,17 @@ crypto:
               control: "KM-1" }   # optional: ID of the control this rule implements
     sign:   { min_bits: 3072, paddings: [pss, pkcs1], digests: [SHA2-256, SHA2-384, SHA2-512, 'SHA3-*'],
               mode: enforce }
-    verify: { min_bits: 2048, paddings: [pss, pkcs1], mode: audit }
-    asym_cipher: { min_bits: 3072, paddings: [oaep], mode: enforce }
+    verify: { min_bits: 2048, max_bits: 16384, paddings: [pss, pkcs1], mode: audit }
+    asym_cipher: { min_bits: 3072, max_bits: 16384, paddings: [oaep], mode: enforce }
   ec:
     keygen:  { curves: [P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1], mode: enforce }
     sign:    { curves: [P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1],
                digests: [SHA2-256, SHA2-384, SHA2-512, 'SHA3-*'], mode: enforce }
     verify:  { curves: [P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1], mode: audit }
     keyexch: { curves: [P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1], mode: enforce }
+  dh:                       # finite-field DH outside TLS too (Suite mode strict-dh3072)
+    keygen:  { min_bits: 3072, max_bits: 8192, mode: enforce }
+    keyexch: { min_bits: 3072, max_bits: 8192, mode: enforce }
   pbkdf2: { min_iterations: 10000, min_salt_len: 16, digests: [SHA2-256, SHA2-384, SHA2-512],
             mode: enforce }
   hmac:   { min_digest_bits: 256, min_key_len: 16, mode: audit }

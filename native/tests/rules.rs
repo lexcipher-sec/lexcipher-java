@@ -5,7 +5,7 @@ use lexcipher_format::builder::PolicyBuilder;
 use lexcipher_format::layout::AlgSet;
 use lexcipher_format::model::padding;
 use lexcipher_format::registry::{self, AlgClass};
-use lexcipher_format::{AlgMode, Backend, EcOp, RsaOp, RuleMode};
+use lexcipher_format::{AlgMode, Backend, DhOp, EcOp, RsaOp, RuleMode};
 use lexcipher_jni::decide::{Mode, Op, Query, decide};
 
 fn base_policy() -> PolicyBuilder {
@@ -1027,4 +1027,78 @@ fn every_curve_is_recognised_by_its_order() {
             "{name}, padded"
         );
     }
+}
+
+#[test]
+fn dh_size_rules_on_keygen_and_agreement() {
+    let b = base_policy()
+        .dh(DhOp::Keygen, 3072, 8192, RuleMode::Enforce)
+        .dh(DhOp::KeyExch, 2048, 0, RuleMode::Audit);
+    let p = b.payload();
+    let d = |bits: i64, detail: &str| {
+        decide(
+            p,
+            &Query {
+                op: Op::Dh,
+                alg: "DH",
+                a: bits,
+                b: 0,
+                detail,
+            },
+        )
+    };
+    let keygen = d(2048, "KEYGEN");
+    assert_eq!(keygen.mode, Mode::Deny);
+    assert_eq!(keygen.rule, "dh.keygen");
+    assert_eq!(keygen.alg, "DH-2048");
+    assert!(
+        keygen.message().contains("KeyTooSmall"),
+        "{}",
+        keygen.message()
+    );
+    assert_eq!(d(3072, "KEYGEN").mode, Mode::Allow);
+    assert_eq!(d(8192, "KEYGEN").mode, Mode::Allow);
+    let big = d(16384, "KEYGEN");
+    assert_eq!(big.mode, Mode::Deny);
+    assert!(big.message().contains("KeyTooLarge"), "{}", big.message());
+    // No parameters (0 bits) is below any minimum.
+    assert_eq!(d(0, "KEYGEN").mode, Mode::Deny);
+    // Agreement: audit rule, no upper bound.
+    assert_eq!(d(1024, "AGREEMENT").mode, Mode::Audit);
+    assert_eq!(d(1024, "AGREEMENT").rule, "dh.keyexch");
+    assert_eq!(d(16384, "AGREEMENT").mode, Mode::Allow);
+
+    // Without a dh rule, only the tables decide.
+    let off = base_policy();
+    let plain = |detail: &str| {
+        decide(
+            off.payload(),
+            &Query {
+                op: Op::Dh,
+                alg: "DH",
+                a: 512,
+                b: 0,
+                detail,
+            },
+        )
+        .mode
+    };
+    assert_eq!(plain("KEYGEN"), Mode::Allow);
+    assert_eq!(plain("AGREEMENT"), Mode::Allow);
+    // DH denied by the table: denied whatever the size.
+    let denied = base_policy()
+        .alg(AlgClass::KeyExch, "DH", AlgMode::Deny)
+        .unwrap()
+        .dh(DhOp::KeyExch, 2048, 0, RuleMode::Enforce);
+    let r = decide(
+        denied.payload(),
+        &Query {
+            op: Op::Dh,
+            alg: "DH",
+            a: 4096,
+            b: 0,
+            detail: "AGREEMENT",
+        },
+    );
+    assert_eq!((r.mode, r.rule), (Mode::Deny, "table"));
 }

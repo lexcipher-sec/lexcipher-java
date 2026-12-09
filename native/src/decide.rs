@@ -9,7 +9,8 @@
 
 use lexcipher_format::registry::{self, AlgClass, AlgDef};
 use lexcipher_format::{
-    AlgMode, EcFacts, EcOp, HmacFacts, Payload, Pbkdf2Facts, RsaFacts, RsaOp, Verdict, Violation,
+    AlgMode, DhOp, EcFacts, EcOp, HmacFacts, Payload, Pbkdf2Facts, RsaFacts, RsaOp, Verdict,
+    Violation,
 };
 
 /// Operation codes shared with `io.github.lexciphersec.agent.Hooks` (keep in sync).
@@ -44,6 +45,9 @@ pub enum Op {
     /// One certificate of a validated chain: `alg` = its signature algorithm,
     /// `detail` = `md=<digest>` when the algorithm name does not carry it (RSASSA-PSS).
     X509 = 12,
+    /// Finite-field DH: `a` = size of the prime `p` in bits (0 = unknown),
+    /// `detail` = `KEYGEN|AGREEMENT`.
+    Dh = 13,
 }
 
 impl Op {
@@ -61,6 +65,7 @@ impl Op {
             10 => Self::TlsProtocol,
             11 => Self::TlsCipher,
             12 => Self::X509,
+            13 => Self::Dh,
             _ => return None,
         })
     }
@@ -78,6 +83,7 @@ impl Op {
             Self::Bc | Self::BcPrimitive => "java-bc",
             Self::TlsProtocol | Self::TlsCipher => "java-tls",
             Self::X509 => "java-x509",
+            Self::Dh => "java-dh",
         }
     }
 }
@@ -1330,6 +1336,29 @@ fn ec(p: &Payload, curve: &str, purpose: &str, md: Option<&str>) -> Decision {
     ])
 }
 
+/// Finite-field DH key size (`dh.keygen` / `dh.keyexch`) on top of the DH table entry.
+/// `bits = 0` (no parameters) is below any minimum.
+pub fn dh(p: &Payload, bits: i64, purpose: &str) -> Decision {
+    let (op, rule, tbl) = if purpose == "KEYGEN" {
+        (
+            DhOp::Keygen,
+            "dh.keygen",
+            table(p, AlgClass::Keymgmt, lookup(AlgClass::Keymgmt, "DH"), "DH"),
+        )
+    } else {
+        (
+            DhOp::KeyExch,
+            "dh.keyexch",
+            table(p, AlgClass::KeyExch, lookup(AlgClass::KeyExch, "DH"), "DH"),
+        )
+    };
+    let bits = bits.clamp(0, u32::MAX.into()) as u32;
+    worst([
+        tbl,
+        from_verdict(p.eval_dh(op, bits), &format!("DH-{bits}"), rule),
+    ])
+}
+
 // ---------------------------------------------------------------- X.509 chains
 
 /// Signature algorithms with no separate digest: governed by the signature tables, not by
@@ -1780,6 +1809,7 @@ pub fn decide(p: &Payload, q: &Query) -> Decision {
         Op::Jca => jca(p, q.detail, q.alg),
         Op::Rsa => rsa(p, q, q.a),
         Op::Ec => ec(p, q.alg, q.purpose(), q.kv("md")),
+        Op::Dh => dh(p, q.a, q.purpose()),
         Op::Bc => bc(p, q),
         Op::BcPrimitive => bc_primitive(p, q),
         Op::TlsProtocol => tls_protocol(p, q.alg),

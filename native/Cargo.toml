@@ -20,7 +20,7 @@ dev = ["test-policy-path", "debug-audit-stderr"]
 
 [dependencies]
 # Same policy format, registry and rule evaluation as the OpenSSL provider.
-lexcipher-format = { git = "https://github.com/lexcipher-sec/lexcipher-openssl", tag = "v0.3.0" }
+lexcipher-format = { git = "https://github.com/lexcipher-sec/lexcipher-openssl", rev = "8f80ecea80867418dc8112a46f10c038136ef52c" }
 jni = { version = "0.21", default-features = false }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 libc = "0.2"

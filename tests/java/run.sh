@@ -58,7 +58,7 @@ run() { # <image> <java> <policy.bin> <suite mode> [extra java options]
 fail=0
 for v in $VERSIONS; do
   img=$(image "$v")
-  for case in "strict.bin strict" "strict.bin strict-noupgrade -Dlexcipher.rsa.upgrade=false -Dlexcipher.securerandom=enforce" "audit.bin audit" "wrongkey.bin closed"; do
+  for case in "strict.bin strict" "strict.bin strict-noupgrade -Dlexcipher.rsa.upgrade=false -Dlexcipher.securerandom=enforce" "audit.bin audit" "wrongkey.bin closed" "strict-dh3072.bin dh-size"; do
     set -- $case
     printf '== Temurin %-3s %-6s %-17s ' "$v" "$FLAVOR" "$2"
     if out=$(run "$img" "$v" "$@"); then

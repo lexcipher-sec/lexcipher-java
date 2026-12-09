@@ -11,7 +11,7 @@
 
 use lexcipher_format::model::padding;
 use lexcipher_format::registry::{self, AlgClass};
-use lexcipher_format::{AlgMode, Payload, RsaOp, RuleMode};
+use lexcipher_format::{AlgMode, DhOp, Payload, RsaOp, RuleMode};
 
 fn denied(p: &Payload, class: AlgClass, name: &str) -> bool {
     let idx = registry::lookup(class, name).map(|d| d.idx);
@@ -92,15 +92,23 @@ fn chain_entries(p: &Payload, already: &[String]) -> Vec<String> {
 /// * DH denied by the tables: `DHE` removes every DHE suite;
 /// * `tls` enforced, groups listed, none of them `ffdhe*`: no DH group is allowed, `DHE` too;
 /// * `tls` enforced with `ffdhe*` groups: `DH keySize < <smallest>`, and the server's own
-///   parameters default to that size.
+///   parameters default to that size;
+/// * an enforced `dh.keyexch` raises that floor to its `min_bits` (also without `tls`), since
+///   the hooks never see JSSE's own DH.
 ///
 /// Returns the `jdk.tls.disabledAlgorithms` entry and the `jdk.tls.ephemeralDHKeySize`.
 fn dhe(p: &Payload) -> (Option<String>, Option<u32>) {
     if denied(p, AlgClass::KeyExch, "DH") || denied(p, AlgClass::Keymgmt, "DH") {
         return (Some("DHE".into()), None);
     }
+    let kx = &p.dh[DhOp::KeyExch as usize];
+    let dh_min = (enforced(kx.mode) && kx.min_bits.get() > 0).then(|| u32::from(kx.min_bits.get()));
+    let floor = |bits: Option<u32>| match bits.max(dh_min) {
+        Some(b) => (Some(format!("DH keySize < {b}")), Some(b)),
+        None => (None, None),
+    };
     if !enforced(p.tls.mode) || p.tls.groups.is_empty() {
-        return (None, None);
+        return floor(None);
     }
     let smallest = registry::in_class(AlgClass::TlsGroup)
         .filter(|d| p.tls.groups.contains(d.idx))
@@ -108,7 +116,7 @@ fn dhe(p: &Payload) -> (Option<String>, Option<u32>) {
         .min();
     match smallest {
         None => (Some("DHE".into()), None),
-        Some(bits) => (Some(format!("DH keySize < {bits}")), Some(bits)),
+        Some(bits) => floor(Some(bits)),
     }
 }
 
