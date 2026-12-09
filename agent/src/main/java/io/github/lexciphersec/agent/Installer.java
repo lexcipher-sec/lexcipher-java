@@ -18,11 +18,9 @@ import java.io.File;
 import java.lang.instrument.Instrumentation;
 import java.lang.reflect.Method;
 import java.security.Security;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -31,6 +29,7 @@ import net.bytebuddy.asm.Advice;
 import net.bytebuddy.description.type.TypeDescription;
 import net.bytebuddy.dynamic.ClassFileLocator;
 import net.bytebuddy.dynamic.DynamicType;
+import net.bytebuddy.pool.TypePool;
 import net.bytebuddy.utility.JavaModule;
 
 /** Runs once at {@code premain}, from the boot class path. */
@@ -46,12 +45,18 @@ public final class Installer {
         "java.security.cert.CertPathValidator", "java.security.cert.CertPathBuilder",
     };
 
+    /**
+     * SPI base classes: every implementation's constructor runs theirs, so hooking the base
+     * constructor sees every SPI object without matching each loaded class's hierarchy.
+     */
     private static final String[] SPI_BASES = {
         "java.security.MessageDigestSpi", "javax.crypto.CipherSpi", "java.security.SignatureSpi",
         "javax.crypto.MacSpi", "javax.crypto.KeyAgreementSpi", "java.security.KeyPairGeneratorSpi",
-        "javax.crypto.KeyGeneratorSpi", "javax.crypto.SecretKeyFactorySpi", "javax.crypto.KEMSpi",
-        "javax.crypto.KDFSpi",
+        "javax.crypto.KeyGeneratorSpi", "javax.crypto.SecretKeyFactorySpi", "javax.crypto.KDFSpi",
     };
+
+    /** SPI interfaces: no constructor to hook, so their implementations are matched. */
+    private static final String[] SPI_INTERFACES = {"javax.crypto.KEMSpi"};
 
     public static void install(Instrumentation inst, String args, File jar) throws Exception {
         long t0 = System.nanoTime();
@@ -207,13 +212,14 @@ public final class Installer {
     }
 
     static AgentBuilder builder(final ClassFileLocator loc) {
-        final List<String> spiBases = new ArrayList<String>(java.util.Arrays.asList(SPI_BASES));
         AgentBuilder b = new AgentBuilder.Default()
             .disableClassFormatChanges()
             .with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION)
             .with(AgentBuilder.RedefinitionStrategy.DiscoveryStrategy.Reiterating.INSTANCE)
             .with(AgentBuilder.InitializationStrategy.NoOp.INSTANCE)
-            .with(AgentBuilder.TypeStrategy.Default.REDEFINE)
+            // Advice only rewrites method bodies: decorating skips rebuilding each matched type.
+            .with(AgentBuilder.TypeStrategy.Default.DECORATE)
+            .with(new SharedPoolCache())
             .with(AgentBuilder.InjectionStrategy.Disabled.INSTANCE) // advice only: no class injection (no Unsafe)
             .with(Boolean.getBoolean("lexcipher.debug") ? AgentBuilder.Listener.StreamWriting.toSystemError().withErrorsOnly()
                 : AgentBuilder.Listener.NoOp.INSTANCE)
@@ -272,15 +278,14 @@ public final class Installer {
                 return x.visit(Advice.to(Advices.TlsSuites.class, loc).on(named("setCipherSuites").and(takesArguments(String[].class))));
             }
         }));
-        b = b.type(hasSuperType(namedOneOf("javax.net.ssl.SSLSocket", "javax.net.ssl.SSLServerSocket", "javax.net.ssl.SSLEngine"))
-                .and(not(isAbstract()))).transform(t(new Visit() {
+        b = b.type(not(isAbstract()).and(hasSuperType(namedOneOf("javax.net.ssl.SSLSocket", "javax.net.ssl.SSLServerSocket", "javax.net.ssl.SSLEngine")))).transform(t(new Visit() {
             public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
                 return x.visit(Advice.to(Advices.TlsSuites.class, loc)
                     .on(named("setEnabledCipherSuites").and(takesArguments(String[].class)).and(not(isAbstract()))));
             }
         }));
         // Post-handshake negotiated cipher suite reporting (audit events only).
-        b = b.type(hasSuperType(named("javax.net.ssl.SSLSocket")).and(not(isAbstract()))).transform(t(new Visit() {
+        b = b.type(not(isAbstract()).and(hasSuperType(named("javax.net.ssl.SSLSocket")))).transform(t(new Visit() {
             public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
                 return x.visit(Advice.to(Advices.TlsSocketHandshake.class, loc)
                     // Every overload: on Java 11+ an implicit handshake (first read / write)
@@ -289,7 +294,7 @@ public final class Installer {
                     .on(named("startHandshake").and(not(isAbstract()))));
             }
         }));
-        b = b.type(hasSuperType(named("javax.net.ssl.SSLEngine")).and(not(isAbstract()))).transform(t(new Visit() {
+        b = b.type(not(isAbstract()).and(hasSuperType(named("javax.net.ssl.SSLEngine")))).transform(t(new Visit() {
             public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
                 return x.visit(Advice.to(Advices.TlsEngineHandshake.class, loc)
                     .on(namedOneOf("wrap", "unwrap").and(not(isAbstract()))));
@@ -330,7 +335,7 @@ public final class Installer {
             }
         }));
         // Key pairs: every generator (JDK, BC, any provider): the real key, and RSA upgrade.
-        b = b.type(hasSuperType(named("java.security.KeyPairGeneratorSpi")).and(not(isAbstract()))).transform(t(new Visit() {
+        b = b.type(not(isAbstract()).and(hasSuperType(named("java.security.KeyPairGeneratorSpi")))).transform(t(new Visit() {
             public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
                 return x.visit(Advice.to(Advices.KeyPairOut.class, loc).on(named("generateKeyPair").and(takesArguments(0)).and(not(isAbstract()))))
                     .visit(Advice.to(Advices.UpgradeSize.class, loc)
@@ -340,7 +345,8 @@ public final class Installer {
             }
         }));
         // SPI objects made without a service (reflection, `new`).
-        b = b.type(hasSuperType(namedOneOf(spiBases.toArray(new String[0]))).and(not(isAbstract()))).transform(t(new Visit() {
+        b = b.type(namedOneOf(SPI_BASES).or(not(isAbstract()).and(hasSuperType(namedOneOf(SPI_INTERFACES)))))
+                .transform(t(new Visit() {
             public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
                 return x.visit(Advice.to(Advices.Spi.class, loc).on(isConstructor()));
             }
@@ -394,5 +400,31 @@ public final class Installer {
             }
         }));
         return b;
+    }
+
+    /**
+     * Type descriptions parsed while matching, kept for the class loaders that live as long
+     * as the JVM (boot, platform, system): without a cache each loaded class re-reads its
+     * supertypes' class files. Other loaders get a cache per lookup, as Byte Buddy's default
+     * does, so an application server's discarded loaders are never kept alive by it.
+     */
+    static final class SharedPoolCache extends AgentBuilder.PoolStrategy.WithTypePoolCache {
+        private static final ClassLoader SYSTEM = ClassLoader.getSystemClassLoader();
+        private static final ClassLoader PLATFORM = SYSTEM == null ? null : SYSTEM.getParent();
+        private final TypePool.CacheProvider boot = TypePool.CacheProvider.Simple.withObjectType();
+        private final TypePool.CacheProvider platform = TypePool.CacheProvider.Simple.withObjectType();
+        private final TypePool.CacheProvider system = TypePool.CacheProvider.Simple.withObjectType();
+
+        SharedPoolCache() {
+            super(TypePool.Default.ReaderMode.FAST, TypePool.Default.WithLazyResolution.LazinessMode.EXTENDED);
+        }
+
+        @Override
+        protected TypePool.CacheProvider locate(ClassLoader loader) {
+            if (loader == null) return boot;
+            if (loader == SYSTEM) return system;
+            if (loader == PLATFORM) return platform;
+            return TypePool.CacheProvider.Simple.withObjectType();
+        }
     }
 }
