@@ -1,6 +1,6 @@
 import collections,re,sys
 OID=re.compile(r'^(OID\.)?[0-9]+(\.[0-9]+)+$')
-POL={"MessageDigest","Cipher","Signature","Mac","KeyPairGenerator","KeyAgreement","KEM","SecretKeyFactory","KeyGenerator","KDF"}
+POL={"MessageDigest","Cipher","Signature","Mac","KeyPairGenerator","KeyAgreement","KEM","SecretKeyFactory","KeyGenerator","KDF","SecureRandom"}
 MODES=("CBC","ECB","CFB","OFB","CTR","GCM","CCM","WRAPPAD","WRAP","GCFB","OCB")
 def from_class(t,cn):
     # org.bouncycastle...symmetric.Camellia$CBC128 -> CAMELLIA_128/CBC, AES$Wrap256 -> AESWRAP_256 ; ...$Wrap256 -> CAMELLIA_256WRAP

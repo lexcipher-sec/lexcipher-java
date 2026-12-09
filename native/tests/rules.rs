@@ -952,7 +952,11 @@ fn securerandom_is_decided_by_the_rand_table() {
     // Audit-only (the agent's default): the refusal is reported, not enforced.
     let d = q("SHA1PRNG", "SecureRandom;audit-only");
     assert_eq!(d.mode, Mode::Audit);
-    assert!(d.message().contains("-Dlexcipher.securerandom=enforce"), "{}", d.message());
+    assert!(
+        d.message().contains("-Dlexcipher.securerandom=enforce"),
+        "{}",
+        d.message()
+    );
     assert_eq!(q("NativePRNG", "SecureRandom;audit-only").mode, Mode::Allow);
 }
 
