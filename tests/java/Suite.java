@@ -602,7 +602,9 @@ public class Suite {
         if (!closed) {
             // What applications catch: each refusal is the exception that call already declares.
             t("refusal type: MessageDigest.getInstance → NoSuchAlgorithmException", A, () -> refusedAs(NoSuchAlgorithmException.class, () -> MessageDigest.getInstance("MD5")));
-            t("refusal type: Cipher.init (ECB) → InvalidKeyException", A, () -> refusedAs(InvalidKeyException.class, () -> sym("AES/ECB/PKCS5Padding", 16, "AES")));
+            // A transformation naming a refused mode fails at getInstance; "AES" alone (ECB) only at init.
+            t("refusal type: Cipher.getInstance(AES/ECB/…) → NoSuchAlgorithmException", A, () -> refusedAs(NoSuchAlgorithmException.class, () -> Cipher.getInstance("AES/ECB/PKCS5Padding")));
+            t("refusal type: Cipher.init (\"AES\" = ECB) → InvalidKeyException", A, () -> refusedAs(InvalidKeyException.class, () -> sym("AES", 16, "AES")));
             t("refusal type: Signature.initSign (RSA-1024) → InvalidKeyException", A, () -> refusedAs(InvalidKeyException.class, () -> { Signature.getInstance("SHA256withRSA").initSign(rsa1024().getPrivate()); return null; }));
             t("refusal type: PBKDF2 generateSecret → InvalidKeySpecException", A, () -> refusedAs(InvalidKeySpecException.class, () -> pbkdf2("PBKDF2WithHmacSHA256", 1, 16)));
             t("refusal type: Mac.getInstance(HmacMD5) → NoSuchAlgorithmException", A, () -> refusedAs(NoSuchAlgorithmException.class, () -> Mac.getInstance("HmacMD5")));
