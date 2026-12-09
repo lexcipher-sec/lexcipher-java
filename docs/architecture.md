@@ -377,6 +377,7 @@ the picture is clean.
 | Does it enforce on Java 8 → 26? | Yes: JCA and Bouncy Castle (including the lightweight API) denied, audited and allowed per policy, on Temurin 8, 11, 17, 21, 25 and 26. |
 | Legacy / bypass paths | `Provider.Service.newInstance`, reflection on SPI classes, lazy provider selection, OIDs and lower-case aliases, `Cipher.init` overloads, `SealedObject`, BC primitives that never report to `checkConstraints`, `setServicesConstraints(null)`: none slips. |
 | Fail closed | A policy signed with an unknown key: application crypto denied, `SecureRandom` and the JVM's internals still working. |
+| Edges | Rule boundaries hold exactly (10000 iterations and a 16-byte salt pass, 9999 or 15 do not); an application's own provider is policed by name; 8 threads mixing allowed and refused calls always get the right answer; a refused `Signature` still works with a strong key afterwards; every refusal is the checked exception the call declares. |
 | RSA upgrade | `initialize(2048)` under an enforced 3072 minimum produces 3072-bit keys on JCA and BC; with the upgrade off it is denied. The same holds for `generateKeyPair()` / `genKeyPair()` without `initialize` (provider default size). |
 | TLS cipher suites chosen by the application | 3DES and RC4 suites are removed from `setEnabledCipherSuites` / `SSLParameters` lists under the strict policy; a list of only denied suites is refused; under audit they stay and are reported. |
 | Audit mode | The same 66 cases all pass and are reported (dozens of distinct events). |
