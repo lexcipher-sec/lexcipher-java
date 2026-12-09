@@ -980,3 +980,51 @@ fn securerandom_with_an_allowing_default_and_an_empty_rand_table() {
         assert_eq!(d.mode, Mode::Allow, "{alg}");
     }
 }
+
+/// Java identifies a curve by its group order (`n:<hex>`, from `ECParameterSpec`). Orders as
+/// published (SEC 2, RFC 5639), not copied from the table under test.
+#[test]
+fn every_curve_is_recognised_by_its_order() {
+    use lexcipher_jni::decide::curve_name;
+    for (name, n) in [
+        (
+            "P-224",
+            "ffffffffffffffffffffffffffff16a2e0b8f03e13dd29455c5c2a3d",
+        ),
+        (
+            "P-256",
+            "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+        ),
+        (
+            "P-384",
+            "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
+        ),
+        (
+            "P-521",
+            "1fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409",
+        ),
+        (
+            "secp256k1",
+            "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
+        ),
+        (
+            "brainpoolP256r1",
+            "a9fb57dba1eea9bc3e660a909d838d718c397aa3b561a6f7901e0e82974856a7",
+        ),
+        (
+            "brainpoolP384r1",
+            "8cb91e82a3386d280f5d6f7e50e641df152f7109ed5456b31f166e6cac0425a7cf3ab6af6b7fc3103b883202e9046565",
+        ),
+        (
+            "brainpoolP512r1",
+            "aadd9db8dbe9c48b3fd4e6ae33c9fc07cb308db3b3c9d20ed6639cca70330870553e5c414ca92619418661197fac10471db1d381085ddaddb58796829ca90069",
+        ),
+    ] {
+        assert_eq!(curve_name(&format!("n:{n}")), Some(name), "{name}");
+        assert_eq!(
+            curve_name(&format!("n:00{}", n.to_uppercase())),
+            Some(name),
+            "{name}, padded"
+        );
+    }
+}

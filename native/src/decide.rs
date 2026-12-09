@@ -1213,7 +1213,7 @@ const CURVES: &[(&str, &str, &str, &[&str])] = &[
     (
         "P-521",
         "1.3.132.0.35",
-        "1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409",
+        "1fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409",
         &["secp521r1", "nistp521"],
     ),
     (
