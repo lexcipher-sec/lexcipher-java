@@ -7,7 +7,9 @@ import javax.net.ssl.*;
  * One TLS handshake on loopback, both ends in this JVM with the agent. The server's suites come
  * from {@code -Djdk.tls.server.cipherSuites} (read by the JDK itself, not set by application
  * code); the client keeps the JDK defaults. Prints {@code NEGOTIATED <protocol> <suite>} or
- * {@code REFUSED <reason>}.
+ * {@code REFUSED <reason>}. With {@code -Dprobe.implicit=true} neither side calls
+ * {@code startHandshake()}: the first read / write performs the handshake (on Java 11+ through
+ * the private {@code startHandshake(boolean)}).
  *   DheProbe <pki dir/>
  */
 public class DheProbe {
@@ -26,10 +28,11 @@ public class DheProbe {
         final SSLServerSocket ss = (SSLServerSocket)
             ctx.getServerSocketFactory().createServerSocket(0, 1, InetAddress.getLoopbackAddress());
         ss.setSoTimeout(20000);
+        final boolean implicit = Boolean.getBoolean("probe.implicit");
         final String[] serverErr = {null};
         Thread server = new Thread(() -> {
             try (SSLSocket s = (SSLSocket) ss.accept()) {
-                s.startHandshake();
+                if (!implicit) s.startHandshake();
                 s.getOutputStream().write(1);
                 s.getOutputStream().flush();
             } catch (Exception e) {
@@ -39,7 +42,7 @@ public class DheProbe {
         server.start();
         try (SSLSocket c = (SSLSocket) ctx.getSocketFactory().createSocket(InetAddress.getLoopbackAddress(), ss.getLocalPort())) {
             c.setSoTimeout(20000);
-            c.startHandshake();
+            if (!implicit) c.startHandshake();
             c.getInputStream().read();
             System.out.println("NEGOTIATED " + c.getSession().getProtocol() + " " + c.getSession().getCipherSuite());
         } catch (Exception e) {

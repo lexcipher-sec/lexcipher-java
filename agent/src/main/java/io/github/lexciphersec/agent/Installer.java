@@ -235,6 +235,9 @@ public final class Installer {
             public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
                 return x.visit(Advice.to(Advices.CipherInit.class, loc)
                         .on(named("init").and(takesArgument(0, int.class)).and(not(takesArguments(1)))))
+                    .visit(Advice.to(Advices.CipherInitNoParams.class, loc)
+                        .on(named("init").and(takesArgument(0, int.class)).and(takesArgument(1, java.security.Key.class))
+                            .and(takesArguments(2).or(takesArguments(3).and(takesArgument(2, java.security.SecureRandom.class))))))
                     .visit(Advice.to(Advices.CipherInitParams.class, loc)
                         .on(named("init").and(takesArgument(0, int.class))
                             .and(takesArgument(2, java.security.spec.AlgorithmParameterSpec.class)
@@ -272,7 +275,10 @@ public final class Installer {
         b = b.type(hasSuperType(named("javax.net.ssl.SSLSocket")).and(not(isAbstract()))).transform(t(new Visit() {
             public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
                 return x.visit(Advice.to(Advices.TlsSocketHandshake.class, loc)
-                    .on(named("startHandshake").and(takesArguments(0)).and(not(isAbstract()))));
+                    // Every overload: on Java 11+ an implicit handshake (first read / write)
+                    // goes through the private startHandshake(boolean), not the public one. An
+                    // explicit call reports twice; the audit dedup absorbs the second report.
+                    .on(named("startHandshake").and(not(isAbstract()))));
             }
         }));
         b = b.type(hasSuperType(named("javax.net.ssl.SSLEngine")).and(not(isAbstract()))).transform(t(new Visit() {

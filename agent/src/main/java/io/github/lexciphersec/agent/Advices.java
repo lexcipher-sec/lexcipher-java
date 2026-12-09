@@ -87,6 +87,13 @@ final class Advices {
         }
     }
 
+    static final class CipherInitNoParams {
+        @Advice.OnMethodEnter
+        static void enter(@Advice.This Object c, @Advice.Argument(1) Object key) {
+            Hooks.cipherInitNoParams(c, key);
+        }
+    }
+
     static final class CipherInitParams {
         @Advice.OnMethodEnter
         static void enter(@Advice.This Object c, @Advice.Argument(2) Object params) {
