@@ -1407,6 +1407,13 @@ SecretKeyFactory	TLS11KDF	bc
 SecretKeyFactory	TLS12WITHSHA256KDF	bc
 SecretKeyFactory	TLS12WITHSHA384KDF	bc
 SecretKeyFactory	TLS12WITHSHA512KDF	bc
+SecureRandom	DEFAULT	bc
+SecureRandom	DRBG	jdk11,jdk17,jdk21,jdk25,jdk26
+SecureRandom	NativePRNG	jdk11,jdk17,jdk21,jdk25,jdk26,jdk8
+SecureRandom	NativePRNGBlocking	jdk11,jdk17,jdk21,jdk25,jdk26,jdk8
+SecureRandom	NativePRNGNonBlocking	jdk11,jdk17,jdk21,jdk25,jdk26,jdk8
+SecureRandom	NONCEANDIV	bc
+SecureRandom	SHA1PRNG	jdk11,jdk17,jdk21,jdk25,jdk26,jdk8
 Signature	1.3.6.1.5.5.7.6.2	bc
 Signature	1.3.6.1.5.5.7.6.36	bc
 Signature	AIMer	bc

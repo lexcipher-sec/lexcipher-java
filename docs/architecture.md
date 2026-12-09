@@ -183,7 +183,7 @@ for what the agent actually asks. If the agent itself cannot install, the JVM do
 **JDK-internal calls are exempt.** When the first caller frame outside the JCA and XMLDSig
 machinery (`javax.xml.crypto.*`, `com.sun.org.apache.xml.internal.security.*`,
 `org.jcp.xml.dsig.internal.*`) is in `sun.*`, `jdk.*`, `com.sun.*` or `java.util.jar.*`
-**and** belongs to the JDK itself (TLS handshakes, `SecureRandom`, JAR verification), the
+**and** belongs to the JDK itself (TLS handshakes, the JDK's own `SecureRandom` use, JAR verification), the
 call is not checked. On Java 9+, JDK ownership requires the boot or platform class loader
 and a `java.*` or `jdk.*` module, so third-party libraries in `com.sun.*` on the classpath
 (such as `com.sun.mail.*` or `com.sun.xml.wss.*`) and classes added via `-Xbootclasspath/a:`
@@ -252,6 +252,19 @@ Three rules keep the mapping safe:
 Sizes are checked on the **generated key pair**, not only on `initialize`: Bouncy Castle's
 JCA generators run a default RSA-2048 initialisation in their constructor, before the
 application's own `initialize(3072)`.
+
+**SecureRandom.** Every `SecureRandom` service an application instantiates
+(`getInstance`, `new SecureRandom()`, `Provider.Service.newInstance`) is decided by the
+`rand` table. `DRBG` is resolved to the mechanism in `securerandom.drbg.config` (Hash_DRBG when
+unset); `NativePRNG*` / `Windows-PRNG` map to `SEED-SRC`; Bouncy Castle's `DEFAULT` and
+`NONCEANDIV` to `HASH-DRBG`; other names (`SHA1PRNG`, `PKCS11`) to the class default. A refusal
+is reported only (`audit_pass`, rule `table; refused with -Dlexcipher.securerandom=enforce`)
+unless the JVM runs with `-Dlexcipher.securerandom=enforce`: libraries ask for `SHA1PRNG` by
+name, and refusing randomness breaks them in ways an operator should see in the audit stream
+first. With no valid policy the JDK's `SecureRandom` is never refused, so the JVM keeps its own
+TLS and key generation; Bouncy Castle's DRBGs also report to Bouncy Castle's constraints
+hook, which refuses every Bouncy Castle service without a policy. Layer 1 sets `securerandom.drbg.config` to an allowed mechanism when Hash_DRBG
+is denied and the property is unset.
 
 **RSA upgrade mode.** When an application asks for an RSA key below the policy minimum
 (`initialize(2048)` under an enforced 3072-bit minimum), the agent raises the request to the
@@ -377,6 +390,7 @@ the picture is clean.
 | Does it enforce on Java 8 → 26? | Yes: JCA and Bouncy Castle (including the lightweight API) denied, audited and allowed per policy, on Temurin 8, 11, 17, 21, 25 and 26. |
 | Legacy / bypass paths | `Provider.Service.newInstance`, reflection on SPI classes, lazy provider selection, OIDs and lower-case aliases, `Cipher.init` overloads, `SealedObject`, BC primitives that never report to `checkConstraints`, `setServicesConstraints(null)`: none slips. |
 | Fail closed | A policy signed with an unknown key: application crypto denied, `SecureRandom` and the JVM's internals still working. |
+| SecureRandom | Under the strict policy `new SecureRandom()`, `NativePRNG*`, `getInstanceStrong()`, `DRBG` and BC's `DEFAULT` are allowed; `SHA1PRNG` (by name or through `Provider.Service.newInstance`) is reported by default and refused with `-Dlexcipher.securerandom=enforce`; the JDK's own randomness is never affected. |
 | Edges | Rule boundaries hold exactly (10000 iterations and a 16-byte salt pass, 9999 or 15 do not); an application's own provider is policed by name; 8 threads mixing allowed and refused calls always get the right answer; a refused `Signature` still works with a strong key afterwards; every refusal is the checked exception the call declares. |
 | RSA upgrade | `initialize(2048)` under an enforced 3072 minimum produces 3072-bit keys on JCA and BC; with the upgrade off it is denied. The same holds for `generateKeyPair()` / `genKeyPair()` without `initialize` (provider default size). |
 | TLS cipher suites chosen by the application | 3DES and RC4 suites are removed from `setEnabledCipherSuites` / `SSLParameters` lists under the strict policy; a list of only denied suites is refused; under audit they stay and are reported. |

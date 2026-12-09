@@ -60,6 +60,11 @@ public final class Installer {
             agentArgs(args);
             Hooks.log = Boolean.getBoolean("lexcipher.log");
             Hooks.rsaUpgrade = !"false".equalsIgnoreCase(System.getProperty("lexcipher.rsa.upgrade"));
+            String rand = System.getProperty("lexcipher.securerandom", "audit").trim();
+            Hooks.randEnforce = !rand.equalsIgnoreCase("audit");
+            if (Hooks.randEnforce && !rand.equalsIgnoreCase("enforce")) {
+                System.err.println("lexcipher: -Dlexcipher.securerandom=" + rand + " is neither audit nor enforce; enforcing");
+            }
             openJavaLang(inst);
             String err = Native.LOAD_ERROR;
             if (err == null) err = Native.init(System.getProperty("lexcipher.policy"));
@@ -117,6 +122,9 @@ public final class Installer {
                 System.setProperty(key, cur == null ? value : intersect(cur, value));
             } else if (f[0].equals("D") && System.getProperty(key) == null) {
                 System.setProperty(key, value);
+            } else if (f[0].equals("E")) {
+                String cur = Security.getProperty(key);
+                if (cur == null || cur.trim().isEmpty()) Security.setProperty(key, value);
             }
         }
     }

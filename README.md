@@ -79,9 +79,22 @@ Audit events go to `lexcipher-auditd` (`/run/lexcipher/audit.sock`).
 | `-Dlexcipher.rsa.upgrade=false` | on | raise too-small RSA key requests to the enforced minimum instead of failing |
 | `-Dlexcipher.policy=/etc/lexcipher/<file>` | `/etc/lexcipher/policy.bin` | another policy below `/etc/lexcipher/` |
 | `-Dlexcipher.log=true` | off | print every audit / deny decision to stderr |
+| `-Dlexcipher.securerandom=enforce` | audit | refuse `SecureRandom` algorithms the policy's `rand` table denies (`SHA1PRNG` under a deny-by-default policy); by default they are only reported |
 
 Options can also be given as agent arguments:
 `-javaagent:lexcipher-agent.jar=log=true,rsa.upgrade=false`.
+
+**Randomness.** `SecureRandom.getInstance(...)` and `new SecureRandom()` in application code are
+decided by the policy's `rand` table: `DRBG` is the mechanism `securerandom.drbg.config` selects
+(`HASH-DRBG` by default, or `HMAC-DRBG` / `CTR-DRBG`), `NativePRNG*` and `Windows-PRNG` are the
+operating system's source (`SEED-SRC`), Bouncy Castle's `DEFAULT` / `NONCEANDIV` are Hash DRBGs,
+and anything else (`SHA1PRNG`, not an SP 800-90A DRBG) falls to the class default. Refusals are
+reported but not enforced until `-Dlexcipher.securerandom=enforce`, because common libraries
+ask for `SHA1PRNG` by name (Tomcat session ids, for one): read the audit events first. The JDK's
+own randomness (TLS, key generation inside providers) stays exempt, and without a valid policy
+the JDK's `SecureRandom` keeps working (Bouncy Castle's DRBGs are refused like every other
+Bouncy Castle service). When the policy denies Hash_DRBG but allows another DRBG, the agent
+sets `securerandom.drbg.config` to it (unless already set).
 
 ## Algorithm coverage
 

@@ -106,3 +106,6 @@ jca cipher RC2WRAP*     # RC2 key wrap (CMS): no registry entry
 *HPKE*         # RFC 9180 HPKE as a BC Cipher (its KEM / KDF / AEAD are not separable here)
 *ETSIKEM*      # ETSI TS 103 744 KEM
 jca Signature COMPOSITE  # generic composite signature (components come with the key)
+
+# --- SecureRandom
+jca SecureRandom SHA1PRNG  # not an SP 800-90A DRBG: decided by the rand class default (refused under deny-by-default with -Dlexcipher.securerandom=enforce)

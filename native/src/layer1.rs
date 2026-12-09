@@ -228,5 +228,21 @@ pub fn render(p: &Payload) -> String {
     if let Some(bits) = dhe_bits {
         out += &format!("D jdk.tls.ephemeralDHKeySize {bits}\n");
     }
+    if let Some(m) = drbg_mechanism(p) {
+        out += &format!("E securerandom.drbg.config {m}\n");
+    }
     out
+}
+
+/// `securerandom.drbg.config` when the JDK's default DRBG mechanism (Hash_DRBG) is denied
+/// and another one is not: `DRBG` then runs a mechanism the policy accepts. `None` when
+/// Hash_DRBG is acceptable or no DRBG is (Layer 2 then refuses `DRBG`).
+fn drbg_mechanism(p: &Payload) -> Option<&'static str> {
+    if !denied(p, AlgClass::Rand, "HASH-DRBG") {
+        return None;
+    }
+    [("HMAC-DRBG", "HMAC_DRBG"), ("CTR-DRBG", "CTR_DRBG")]
+        .into_iter()
+        .find(|(reg, _)| !denied(p, AlgClass::Rand, reg))
+        .map(|(_, jdk)| jdk)
 }

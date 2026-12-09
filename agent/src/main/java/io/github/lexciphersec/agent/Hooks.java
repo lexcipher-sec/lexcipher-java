@@ -62,11 +62,20 @@ public final class Hooks {
 
     static boolean log;
     static boolean rsaUpgrade = true;
+    /**
+     * {@code -Dlexcipher.securerandom=enforce}: the policy's {@code rand} table refuses
+     * {@code SecureRandom} algorithms. Default (audit): refusals are only reported, because
+     * common libraries ask for {@code SHA1PRNG} by name (e.g. Tomcat session ids).
+     */
+    static boolean randEnforce;
 
     /** JCA service types the policy governs. */
     static final Set<String> TYPES = new HashSet<String>(Arrays.asList(
         "MessageDigest", "Cipher", "Signature", "Mac", "KeyPairGenerator", "KeyAgreement",
-        "KeyGenerator", "SecretKeyFactory", "KEM", "KDF"));
+        "KeyGenerator", "SecretKeyFactory", "KEM", "KDF", "SecureRandom"));
+
+    /** {@code SecureRandom} queries: enforced, or reported only (the default). */
+    private static final String RAND = "SecureRandom", RAND_AUDIT = "SecureRandom;audit-only";
 
     /** Engine FQCN → simple JCA service type (avoids {@code String.substring} on every {@code getInstance}). */
     private static final Map<String, String> ENGINE_TYPES = new HashMap<String, String>();
@@ -90,7 +99,10 @@ public final class Hooks {
             ENGINE_TYPES.put(fqcn, simple);
             JCA_CACHE.put(simple, new ConcurrentHashMap<String, String>());
         }
+        JCA_CACHE.put(RAND, new ConcurrentHashMap<String, String>());
+        JCA_CACHE.put(RAND_AUDIT, new ConcurrentHashMap<String, String>());
     }
+
 
     // ------------------------------------------------------------------ core
 
@@ -444,7 +456,34 @@ public final class Hooks {
         Provider.Service s = (Provider.Service) svc;
         String type = s.getType();
         if (!TYPES.contains(type)) return;
+        if (RAND.equals(type)) {
+            secureRandom(Names.serviceName(s));
+            return;
+        }
         enforce(JCA, Names.serviceName(s), 0, 0, type, NO_SUCH_ALG);
+    }
+
+    /**
+     * {@code SecureRandom.getInstance(...)} and {@code new SecureRandom()} (both instantiate a
+     * service). Without a valid policy randomness keeps working: refusing it would stop the
+     * JVM's own TLS and key generation too.
+     */
+    static void secureRandom(String alg) {
+        if (policyError != null || alg == null) return;
+        enforce(JCA, drbg(alg), 0, 0, randEnforce ? RAND : RAND_AUDIT, NO_SUCH_ALG);
+    }
+
+    /** {@code DRBG} → the mechanism {@code securerandom.drbg.config} selects (default Hash_DRBG). */
+    static String drbg(String alg) {
+        if (!"DRBG".equalsIgnoreCase(alg)) return alg;
+        String cfg = Security.getProperty("securerandom.drbg.config");
+        if (cfg != null) {
+            for (String t : cfg.split(",")) {
+                String m = t.trim().toUpperCase(Locale.ROOT);
+                if (m.equals("HASH_DRBG") || m.equals("HMAC_DRBG") || m.equals("CTR_DRBG")) return m;
+            }
+        }
+        return "HASH_DRBG";
     }
 
     /**
