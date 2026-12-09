@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.1.0-alpha.5] - 2026-12-06
+## [0.1.0-alpha.5] - 2026-12-09
 
 ### Fixed
 
@@ -40,6 +40,9 @@ All notable changes to this project are documented here. The format follows
 - Post-handshake TLS cipher-suite audit reporting on `SSLSocket.startHandshake` and
   `SSLEngine.wrap`/`unwrap` (`HandshakeStatus.FINISHED`), so default JSSE suites (such as DHE
   under `audit`) produce `java-tls` audit events (#30, #27).
+- CI: a Spring Boot 3 application under the agent (`tests/springboot/`): `audit` events over
+  the audit socket, `strict` with and without RSA upgrade, fail closed on a wrongly signed
+  policy, and a concurrency smoke test (#39).
 
 ### Changed
 
@@ -49,6 +52,19 @@ All notable changes to this project are documented here. The format follows
 - Documentation (`docs/architecture.md`): updated JDK-internal caller rules, `RSASSA-PSS` and PBE
   `Cipher.init` hooks, Layer 1 `TLS_RSA_WITH_*` handling, Java 8u261+ support bounds, and format
   v3 limits (#28, #29, #31).
+- Hot path: no regex or string building per call. `Names.isOid` is a character loop, decision
+  cache keys are value objects with fixed-shape fast maps, and resolved names and the provider
+  list are cached. `Security.addProvider` / `insertProviderAt` / `removeProvider` clear those
+  caches (#38, #37).
+- Dependencies: `maven-compiler-plugin` 3.16.0, release image `almalinux:9` pinned by digest (#40).
+
+### Known issues
+
+- Open items from the hardening review (#27): the TLS audit report misses handshakes that
+  Java 11+ starts implicitly (first read or write, without `startHandshake()`). A PBE
+  `Cipher.init` without parameters uses the JDK's default 4096 iterations, which is not
+  checked. The `RSASSA-PSS` bookkeeping takes a lock on every `Signature` call once a PSS
+  signature has been seen.
 
 ## [0.1.0-alpha.4] - 2026-12-05
 
