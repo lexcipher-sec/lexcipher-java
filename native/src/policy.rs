@@ -69,7 +69,15 @@ fn load(configured: Option<&str>) -> Result<Payload, String> {
     let (buf, len) = loader::read_policy(&path)?;
     let p =
         verify_bytes(&buf[..len], now()).map_err(|e| format!("{}: {e}", path.to_string_lossy()))?;
-    audit::event(&p, false, "java-init", "", audit::Decision::Loaded, "", None);
+    audit::event(
+        &p,
+        false,
+        "java-init",
+        "",
+        audit::Decision::Loaded,
+        "",
+        None,
+    );
     Ok(p)
 }
 
