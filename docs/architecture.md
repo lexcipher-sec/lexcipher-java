@@ -145,7 +145,7 @@ cipher.init(ENCRYPT_MODE, key)                   ← keyed here: which key size?
 
 | Piece | Role |
 |---|---|
-| `lexcipher-agent.jar` | A Java agent (`-javaagent:`, Java 8+) built on Byte Buddy. It instruments the JDK and Bouncy Castle classes where algorithms are chosen and keyed, and asks the native library. |
+| `lexcipher-agent.jar` | A Java agent (`-javaagent:`, Java 8+) built on ASM. It instruments the JDK and Bouncy Castle classes where algorithms are chosen and keyed, and asks the native library. |
 | `liblexcipher_jni.so` | Rust, `native/`. Loads and verifies `policy.bin` with `lexcipher-format`, maps the Java name onto the registry (`native/src/decide.rs`) and returns allow / audit / deny. Sends audit events to `lexcipher-auditd` with the provider's own audit code. |
 | `policy.bin` | The same signed file the OpenSSL provider reads. |
 
@@ -160,7 +160,7 @@ whatever provider or API the application uses.
 | What | Hook | Why there |
 |---|---|---|
 | Any JCA algorithm | `Provider$Service.newInstance` and the static `getInstance(...)` of `MessageDigest`, `Cipher`, `Signature`, `Mac`, `KeyAgreement`, `KeyPairGenerator`, `KeyGenerator`, `SecretKeyFactory`, `KEM`, `KDF` | every provider's implementation is created through these, including lazily selected `Signature` / `Cipher` |
-| Direct SPI construction | constructors of `MessageDigestSpi`, `CipherSpi`, `SignatureSpi`, `MacSpi`, … subclasses (class → algorithm map built from `Provider.getServices()`) | catches code that instantiates an SPI class by reflection |
+| Direct SPI construction | constructors of the SPI base classes (`MessageDigestSpi`, `CipherSpi`, `SignatureSpi`, `MacSpi`, …), which every implementation's constructor runs, and of `KEMSpi` implementations (an interface) (class → algorithm map built from `Provider.getServices()`) | catches code that instantiates an SPI class by reflection or `new` |
 | Cipher keys | `Cipher.init` | key size and the mode actually used (`getInstance("AES")` means ECB) |
 | Signature keys | `Signature.initSign` / `initVerify` | RSA modulus size, EC curve |
 | MAC keys | `Mac.init` | HMAC key length |
@@ -171,12 +171,39 @@ whatever provider or API the application uses.
 | Bouncy Castle (any package, shaded too) | `CryptoServicesRegistrar.checkConstraints` | BC reports every service with its name, purpose and security strength |
 | Bouncy Castle primitives | constructors / `init` of every class in `crypto.digests`, `crypto.engines`, `crypto.macs` | direct use of the lightweight API (`new SHA1Digest()`) |
 
-Mechanics (`agent/src/main/java/.../Installer.java`): the agent appends itself to the
-bootstrap class path so code inlined into `java.base` and into any class loader's Bouncy
-Castle can reach the same hooks. On Java 9+ every boot-layer module is made to read the
+Mechanics (`agent/src/main/java/.../Installer.java`, `Weaver.java`): the agent appends
+itself to the bootstrap class path so calls added to `java.base` and to any class loader's
+Bouncy Castle reach the same hooks. On Java 9+ every boot-layer module is made to read the
 agent with `redefineModule`. The JCA classes are loaded before installing and already-loaded
-classes are retransformed. Byte Buddy is shaded and relocated, so an application's own Byte
-Buddy is never affected. Aliases and OIDs are canonicalised in the agent the same way the
+classes are retransformed. A hook is a static call into `Hooks` at a method's entry or
+before its returns, added with ASM (shaded and relocated, so an application's own ASM is
+never affected); classes get no new members, so they can be retransformed. Classes are
+matched by name, or by what they extend: that is read from the class file's header and kept
+per type, so each supertype is read once. If a JDK class that has hooks cannot be changed,
+the agent fails closed: every application crypto call is refused.
+
+What happens to each class the JVM loads (`Weaver.transform`):
+
+```mermaid
+flowchart TD
+    L["class file loaded<br/>(or a loaded class retransformed)"] --> I{"ignored namespace?<br/>java.lang, java.util, ours, lambdas…"}
+    I -- yes --> U["unchanged"]
+    I -- no --> H["read the header only:<br/>flags, superclass, interfaces"]
+    H --> T["tags = own tags ∪ supertypes' tags<br/>(each supertype read once, then cached<br/>per class loader)"]
+    T --> W{"hooked by name,<br/>or concrete with a tag?"}
+    W -- no --> U
+    W -- yes --> R["rules → hooks for this class"]
+    R --> M["add static calls to Hooks:<br/>entry · before each return ·<br/>argument rewrite · guard"]
+    M --> O["changed class file<br/>(no new members)"]
+    M -. "cannot change a JDK class" .-> F["fail closed:<br/>every application crypto call refused"]
+```
+
+| Tag | From a supertype named | Hooks on concrete classes |
+|---|---|---|
+| SSL socket / server socket / engine | `javax.net.ssl.SSLSocket`, `SSLServerSocket`, `SSLEngine` | `setEnabledCipherSuites`; `startHandshake` (sockets); `wrap` / `unwrap` (engines) |
+| key pair generator | `java.security.KeyPairGeneratorSpi` | `initialize` (RSA upgrade), `generateKeyPair` (the real key) |
+| KEM | `javax.crypto.KEMSpi` (an interface) | constructors |
+| Bouncy Castle digest / cipher / MAC | `*.crypto.Digest`, `*.crypto.BlockCipher`, `StreamCipher`, `modes.AEADCipher`, `modes.AEADBlockCipher`, `*.crypto.Mac` | constructors (digests), `init` (ciphers, MACs), within `crypto.digests` / `crypto.engines` / `crypto.macs` | Aliases and OIDs are canonicalised in the agent the same way the
 inventory is (`Names.java` and `tools/inventory/resolve.py`), so the coverage proof holds
 for what the agent actually asks. If the agent itself cannot install, the JVM does not start.
 

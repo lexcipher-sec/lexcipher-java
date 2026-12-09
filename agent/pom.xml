@@ -19,17 +19,17 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <!-- Reproducible jar: fixed timestamps (set from the release tag in CI). -->
     <project.build.outputTimestamp>2026-01-01T00:00:00Z</project.build.outputTimestamp>
-    <bytebuddy.version>1.18.17</bytebuddy.version>
+    <asm.version>9.11.1</asm.version>
     <shaded>io.github.lexciphersec.agent.shaded</shaded>
   </properties>
 
   <dependencies>
-    <!-- Shaded and relocated into the agent jar: applications that ship their own Byte Buddy
-         (Hibernate, Mockito, ...) never see ours. -->
+    <!-- Shaded and relocated into the agent jar: applications that ship their own ASM (Spring,
+         Hibernate, ...) never see ours. Core only: the agent reads, writes and adds calls. -->
     <dependency>
-      <groupId>net.bytebuddy</groupId>
-      <artifactId>byte-buddy</artifactId>
-      <version>${bytebuddy.version}</version>
+      <groupId>org.ow2.asm</groupId>
+      <artifactId>asm</artifactId>
+      <version>${asm.version}</version>
     </dependency>
   </dependencies>
 
@@ -73,13 +73,13 @@
               <createDependencyReducedPom>false</createDependencyReducedPom>
               <relocations>
                 <relocation>
-                  <pattern>net.bytebuddy</pattern>
-                  <shadedPattern>${shaded}.bytebuddy</shadedPattern>
+                  <pattern>org.objectweb.asm</pattern>
+                  <shadedPattern>${shaded}.asm</shadedPattern>
                 </relocation>
               </relocations>
               <filters>
                 <filter>
-                  <artifact>net.bytebuddy:byte-buddy</artifact>
+                  <artifact>org.ow2.asm:asm</artifact>
                   <excludes>
                     <exclude>META-INF/MANIFEST.MF</exclude>
                     <exclude>META-INF/versions/**</exclude>

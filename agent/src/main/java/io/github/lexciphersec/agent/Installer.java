@@ -1,36 +1,18 @@
 package io.github.lexciphersec.agent;
 
-import static net.bytebuddy.matcher.ElementMatchers.hasSuperType;
-import static net.bytebuddy.matcher.ElementMatchers.isAbstract;
-import static net.bytebuddy.matcher.ElementMatchers.isConstructor;
-import static net.bytebuddy.matcher.ElementMatchers.isStatic;
-import static net.bytebuddy.matcher.ElementMatchers.isSynthetic;
-import static net.bytebuddy.matcher.ElementMatchers.nameContains;
-import static net.bytebuddy.matcher.ElementMatchers.nameEndsWith;
-import static net.bytebuddy.matcher.ElementMatchers.nameStartsWith;
-import static net.bytebuddy.matcher.ElementMatchers.named;
-import static net.bytebuddy.matcher.ElementMatchers.namedOneOf;
-import static net.bytebuddy.matcher.ElementMatchers.not;
-import static net.bytebuddy.matcher.ElementMatchers.takesArgument;
-import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
 
 import java.io.File;
 import java.lang.instrument.Instrumentation;
 import java.lang.reflect.Method;
 import java.security.Security;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import net.bytebuddy.agent.builder.AgentBuilder;
-import net.bytebuddy.asm.Advice;
-import net.bytebuddy.description.type.TypeDescription;
-import net.bytebuddy.dynamic.ClassFileLocator;
-import net.bytebuddy.dynamic.DynamicType;
-import net.bytebuddy.pool.TypePool;
-import net.bytebuddy.utility.JavaModule;
 
 /** Runs once at {@code premain}, from the boot class path. */
 public final class Installer {
@@ -44,19 +26,6 @@ public final class Installer {
         "javax.crypto.KeyGenerator", "javax.net.ssl.SSLContext", "javax.crypto.KEM", "javax.crypto.KDF",
         "java.security.cert.CertPathValidator", "java.security.cert.CertPathBuilder",
     };
-
-    /**
-     * SPI base classes: every implementation's constructor runs theirs, so hooking the base
-     * constructor sees every SPI object without matching each loaded class's hierarchy.
-     */
-    private static final String[] SPI_BASES = {
-        "java.security.MessageDigestSpi", "javax.crypto.CipherSpi", "java.security.SignatureSpi",
-        "javax.crypto.MacSpi", "javax.crypto.KeyAgreementSpi", "java.security.KeyPairGeneratorSpi",
-        "javax.crypto.KeyGeneratorSpi", "javax.crypto.SecretKeyFactorySpi", "javax.crypto.KDFSpi",
-    };
-
-    /** SPI interfaces: no constructor to hook, so their implementations are matched. */
-    private static final String[] SPI_INTERFACES = {"javax.crypto.KEMSpi"};
 
     public static void install(Instrumentation inst, String args, File jar) throws Exception {
         long t0 = System.nanoTime();
@@ -79,11 +48,6 @@ public final class Installer {
             } else {
                 layer1(Native.layer1());
             }
-            // Shading relocates these names: they only affect our private copy of Byte Buddy.
-            // Class files newer than Byte Buddy knows; no Nexus (we inject no classes, and it
-            // would touch sun.misc.Unsafe, which Java 24+ warns about).
-            System.setProperty("net.bytebuddy.experimental", "true");
-            System.setProperty("net.bytebuddy.nexus.disabled", "true");
             for (String c : PRELOAD) {
                 try {
                     Class.forName(c, false, null);
@@ -92,7 +56,7 @@ public final class Installer {
                 }
             }
             readsAgent(inst);
-            builder(ClassFileLocator.ForJarFile.of(jar)).installOn(inst);
+            weave(inst);
         } finally {
             Hooks.exit();
         }
@@ -196,235 +160,74 @@ public final class Installer {
         }
     }
 
-    private interface Visit {
-        DynamicType.Builder<?> apply(DynamicType.Builder<?> b);
-    }
-
-    private static AgentBuilder.Transformer t(final Visit v) {
-        return new AgentBuilder.Transformer() {
-            @Override
-            public DynamicType.Builder<?> transform(DynamicType.Builder<?> builder, TypeDescription type,
-                                                    ClassLoader loader, JavaModule module,
-                                                    java.security.ProtectionDomain pd) {
-                return v.apply(builder);
-            }
-        };
-    }
-
-    static AgentBuilder builder(final ClassFileLocator loc) {
-        AgentBuilder b = new AgentBuilder.Default()
-            .disableClassFormatChanges()
-            .with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION)
-            .with(AgentBuilder.RedefinitionStrategy.DiscoveryStrategy.Reiterating.INSTANCE)
-            .with(AgentBuilder.InitializationStrategy.NoOp.INSTANCE)
-            // Advice only rewrites method bodies: decorating skips rebuilding each matched type.
-            .with(AgentBuilder.TypeStrategy.Default.DECORATE)
-            .with(new SharedPoolCache())
-            .with(AgentBuilder.InjectionStrategy.Disabled.INSTANCE) // advice only: no class injection (no Unsafe)
-            .with(Boolean.getBoolean("lexcipher.debug") ? AgentBuilder.Listener.StreamWriting.toSystemError().withErrorsOnly()
-                : AgentBuilder.Listener.NoOp.INSTANCE)
-            // Never ours or Byte Buddy's; skip large namespaces that implement no crypto SPI.
-            .ignore(nameStartsWith("io.github.lexciphersec.agent.")
-                .or(isSynthetic())
-                .or(nameStartsWith("java.lang.")).or(nameStartsWith("java.util.")).or(nameStartsWith("java.io."))
-                .or(nameStartsWith("java.nio.")).or(nameStartsWith("java.time.")).or(nameStartsWith("java.text."))
-                .or(nameStartsWith("jdk.internal.")).or(nameStartsWith("sun.nio.")).or(nameStartsWith("sun.reflect."))
-                .or(nameStartsWith("sun.net."))
-                .or(nameStartsWith("kotlin.")).or(nameStartsWith("scala.")).or(nameStartsWith("groovy."))
-                .or(nameContains("$$Lambda")));
-
-        // JCA: every service instantiation, the transformation, and keying.
-        b = b.type(named("java.security.Security")).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.SecurityProvidersChanged.class, loc)
-                    .on(isStatic().and(namedOneOf("addProvider", "insertProviderAt", "removeProvider"))));
-            }
-        }));
-        b = b.type(named("java.security.Provider$Service")).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.Service.class, loc).on(named("newInstance")));
-            }
-        }));
-        b = b.type(named("javax.crypto.Cipher")).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.CipherInit.class, loc)
-                        .on(named("init").and(takesArgument(0, int.class)).and(not(takesArguments(1)))))
-                    .visit(Advice.to(Advices.CipherInitNoParams.class, loc)
-                        .on(named("init").and(takesArgument(0, int.class)).and(takesArgument(1, java.security.Key.class))
-                            .and(takesArguments(2).or(takesArguments(3).and(takesArgument(2, java.security.SecureRandom.class))))))
-                    .visit(Advice.to(Advices.CipherInitParams.class, loc)
-                        .on(named("init").and(takesArgument(0, int.class))
-                            .and(takesArgument(2, java.security.spec.AlgorithmParameterSpec.class)
-                                .or(takesArgument(2, java.security.AlgorithmParameters.class)))));
-            }
-        }));
-        b = b.type(namedOneOf("java.security.MessageDigest", "java.security.Signature", "java.security.KeyPairGenerator",
-                "javax.crypto.Cipher", "javax.crypto.Mac", "javax.crypto.KeyAgreement", "javax.crypto.SecretKeyFactory",
-                "javax.crypto.KeyGenerator", "javax.crypto.KEM", "javax.crypto.KDF")).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.GetInstance.class, loc)
-                    .on(isStatic().and(named("getInstance")).and(takesArgument(0, String.class))));
-            }
-        }));
-        b = b.type(named("javax.net.ssl.SSLContext")).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.SslContext.class, loc)
-                    .on(isStatic().and(named("getInstance")).and(takesArgument(0, String.class))));
-            }
-        }));
-        // Cipher suites chosen by the application (the JDK's implementations live in sun.security.ssl).
-        b = b.type(named("javax.net.ssl.SSLParameters")).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.TlsSuites.class, loc).on(named("setCipherSuites").and(takesArguments(String[].class))));
-            }
-        }));
-        b = b.type(not(isAbstract()).and(hasSuperType(namedOneOf("javax.net.ssl.SSLSocket", "javax.net.ssl.SSLServerSocket", "javax.net.ssl.SSLEngine")))).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.TlsSuites.class, loc)
-                    .on(named("setEnabledCipherSuites").and(takesArguments(String[].class)).and(not(isAbstract()))));
-            }
-        }));
-        // Post-handshake negotiated cipher suite reporting (audit events only).
-        b = b.type(not(isAbstract()).and(hasSuperType(named("javax.net.ssl.SSLSocket")))).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.TlsSocketHandshake.class, loc)
-                    // Every overload: on Java 11+ an implicit handshake (first read / write)
-                    // goes through the private startHandshake(boolean), not the public one. An
-                    // explicit call reports twice; the audit dedup absorbs the second report.
-                    .on(named("startHandshake").and(not(isAbstract()))));
-            }
-        }));
-        b = b.type(not(isAbstract()).and(hasSuperType(named("javax.net.ssl.SSLEngine")))).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.TlsEngineHandshake.class, loc)
-                    .on(namedOneOf("wrap", "unwrap").and(not(isAbstract()))));
-            }
-        }));
-        b = b.type(named("java.security.Signature")).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.SignatureInitSign.class, loc).on(named("initSign")))
-                    .visit(Advice.to(Advices.SignatureInitVerify.class, loc).on(named("initVerify")))
-                    .visit(Advice.to(Advices.SignatureSetParameter.class, loc).on(named("setParameter")))
-                    .visit(Advice.to(Advices.SignatureUse.class, loc).on(namedOneOf("update", "sign", "verify")));
-            }
-        }));
-        // x509.chain_signature: every validated or built certificate path (TLS included).
-        b = b.type(named("java.security.cert.CertPathValidator")).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.CertPathValidate.class, loc).on(named("validate").and(takesArguments(2))));
-            }
-        }));
-        b = b.type(named("java.security.cert.CertPathBuilder")).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.CertPathBuild.class, loc).on(named("build").and(takesArguments(1))));
-            }
-        }));
-        b = b.type(named("javax.crypto.Mac")).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.MacInit.class, loc).on(named("init").and(takesArguments(1).or(takesArguments(2)))));
-            }
-        }));
-        b = b.type(named("javax.crypto.KeyAgreement")).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.AgreementInit.class, loc).on(named("init")));
-            }
-        }));
-        b = b.type(named("javax.crypto.SecretKeyFactory")).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.SecretKeyFactory.class, loc).on(named("generateSecret")));
-            }
-        }));
-        // Key pairs: every generator (JDK, BC, any provider): the real key, and RSA upgrade.
-        b = b.type(not(isAbstract()).and(hasSuperType(named("java.security.KeyPairGeneratorSpi")))).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.KeyPairOut.class, loc).on(named("generateKeyPair").and(takesArguments(0)).and(not(isAbstract()))))
-                    .visit(Advice.to(Advices.UpgradeSize.class, loc)
-                        .on(named("initialize").and(takesArguments(2)).and(takesArgument(0, int.class)).and(not(isAbstract()))))
-                    .visit(Advice.to(Advices.UpgradeSpec.class, loc)
-                        .on(named("initialize").and(takesArguments(2)).and(takesArgument(0, java.security.spec.AlgorithmParameterSpec.class)).and(not(isAbstract()))));
-            }
-        }));
-        // SPI objects made without a service (reflection, `new`).
-        b = b.type(namedOneOf(SPI_BASES).or(not(isAbstract()).and(hasSuperType(namedOneOf(SPI_INTERFACES)))))
-                .transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.Spi.class, loc).on(isConstructor()));
-            }
-        }));
-
-        // Bouncy Castle, any package (shaded copies too).
-        b = b.type(nameEndsWith(".crypto.CryptoServicesRegistrar")).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.BcConstraints.class, loc).on(named("checkConstraints").and(takesArguments(1))));
-            }
-        }));
-        b = b.type(nameContains(".crypto.digests.").and(hasSuperType(nameEndsWith(".crypto.Digest"))).and(not(isAbstract()))).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.BcDigest.class, loc).on(isConstructor()));
-            }
-        }));
-        b = b.type(nameContains(".crypto.engines.")
-                .and(hasSuperType(nameEndsWith(".crypto.BlockCipher").or(nameEndsWith(".crypto.StreamCipher"))
-                    .or(nameEndsWith(".crypto.modes.AEADCipher")).or(nameEndsWith(".crypto.modes.AEADBlockCipher"))))
-                .and(not(isAbstract()))).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.BcCipherInit.class, loc).on(named("init").and(takesArguments(2)).and(takesArgument(0, boolean.class)).and(not(isAbstract()))));
-            }
-        }));
-        b = b.type(nameContains(".crypto.macs.").and(hasSuperType(nameEndsWith(".crypto.Mac"))).and(not(isAbstract()))).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.BcMacInit.class, loc).on(named("init").and(takesArguments(1)).and(not(isAbstract()))));
-            }
-        }));
-        b = b.type(nameEndsWith(".crypto.macs.HMac")).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.BcHmacInit.class, loc).on(named("init").and(takesArguments(1))));
-            }
-        }));
-        b = b.type(nameEndsWith(".crypto.PBEParametersGenerator")).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.BcPbe.class, loc).on(named("init").and(takesArguments(3))));
-            }
-        }));
-        b = b.type(nameEndsWith(".crypto.generators.RSAKeyPairGenerator").or(nameEndsWith(".crypto.generators.ECKeyPairGenerator"))).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                DynamicType.Builder<?> y = x.visit(Advice.to(Advices.BcKeyPair.class, loc).on(named("generateKeyPair").and(takesArguments(0))));
-                return y.visit(Advice.to(Advices.BcUpgrade.class, loc).on(named("init").and(takesArguments(1))));
-            }
-        }));
-        b = b.type(nameEndsWith(".crypto.modes.ChaCha20Poly1305")).transform(t(new Visit() {
-            public DynamicType.Builder<?> apply(DynamicType.Builder<?> x) {
-                return x.visit(Advice.to(Advices.BcChaChaPoly.class, loc)
-                    .on(named("init").and(takesArguments(2)).and(takesArgument(0, boolean.class))
-                        .or(named("doFinal")).or(named("reset"))));
-            }
-        }));
-        return b;
-    }
-
     /**
-     * Type descriptions parsed while matching, kept for the class loaders that live as long
-     * as the JVM (boot, platform, system): without a cache each loaded class re-reads its
-     * supertypes' class files. Other loaders get a cache per lookup, as Byte Buddy's default
-     * does, so an application server's discarded loaders are never kept alive by it.
+     * Hooks every class that is loaded from now on, and retransforms the ones already loaded.
+     * Classes loaded while retransforming are looked for again until none is left. A JCA
+     * class this JVM has that could not be hooked fails the agent closed: every application
+     * crypto call is refused.
      */
-    static final class SharedPoolCache extends AgentBuilder.PoolStrategy.WithTypePoolCache {
-        private static final ClassLoader SYSTEM = ClassLoader.getSystemClassLoader();
-        private static final ClassLoader PLATFORM = SYSTEM == null ? null : SYSTEM.getParent();
-        private final TypePool.CacheProvider boot = TypePool.CacheProvider.Simple.withObjectType();
-        private final TypePool.CacheProvider platform = TypePool.CacheProvider.Simple.withObjectType();
-        private final TypePool.CacheProvider system = TypePool.CacheProvider.Simple.withObjectType();
-
-        SharedPoolCache() {
-            super(TypePool.Default.ReaderMode.FAST, TypePool.Default.WithLazyResolution.LazinessMode.EXTENDED);
+    static void weave(Instrumentation inst) {
+        Weaver w = new Weaver();
+        warmUp(w);
+        inst.addTransformer(w, true);
+        Set<Class<?>> done = new HashSet<Class<?>>();
+        for (int pass = 0; pass < 8; pass++) {
+            List<Class<?>> todo = new ArrayList<Class<?>>();
+            for (Class<?> c : inst.getAllLoadedClasses()) {
+                if (done.contains(c) || !inst.isModifiableClass(c) || c.isArray() || c.isPrimitive()) continue;
+                done.add(c);
+                String n = c.getName();
+                if (Weaver.wants(n, Weaver.tags(c), !c.isInterface() && !java.lang.reflect.Modifier.isAbstract(c.getModifiers()))) {
+                    todo.add(c);
+                }
+            }
+            if (todo.isEmpty()) break;
+            for (Class<?> c : todo) {
+                try {
+                    inst.retransformClasses(c);
+                } catch (Throwable t) {
+                    w.failed.put(c.getName(), String.valueOf(t));
+                }
+            }
         }
+        StringBuilder missing = new StringBuilder();
+        for (String c : PRELOAD) {
+            if (loaded(inst, c) && !w.woven.contains(c)) {
+                String why = w.failed.get(c);
+                missing.append(missing.length() == 0 ? "" : ", ").append(c).append(why == null ? "" : " (" + why + ")");
+            }
+        }
+        if (missing.length() > 0) {
+            String err = "could not hook " + missing;
+            System.err.println("lexcipher: " + err + "; application crypto calls will be refused");
+            if (Hooks.policyError == null) Hooks.policyError = err;
+        }
+    }
 
-        @Override
-        protected TypePool.CacheProvider locate(ClassLoader loader) {
-            if (loader == null) return boot;
-            if (loader == SYSTEM) return system;
-            if (loader == PLATFORM) return platform;
-            return TypePool.CacheProvider.Simple.withObjectType();
+    private static boolean loaded(Instrumentation inst, String name) {
+        try {
+            Class<?> c = Class.forName(name, false, null);
+            return inst.isModifiableClass(c);
+        } catch (Throwable t) {
+            return false; // not in this Java version
+        }
+    }
+
+    /** Loads the weaver's own classes before it is a transformer (none of them is hooked). */
+    private static void warmUp(Weaver w) {
+        try {
+            String n = "javax/crypto/Mac.class";
+            java.io.InputStream in = ClassLoader.getSystemResourceAsStream(n);
+            if (in == null) return;
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            for (int k; (k = in.read(buf)) > 0; ) out.write(buf, 0, k);
+            in.close();
+            Weaver.weave(new org.objectweb.asm.ClassReader(out.toByteArray()), "javax.crypto.Mac",
+                Weaver.hooks("javax.crypto.Mac", 0, false));
+            w.tagsOf("javax/crypto/Mac", null, 0);
+        } catch (Throwable t) {
+            // the real transformations report their own errors
         }
     }
 }
