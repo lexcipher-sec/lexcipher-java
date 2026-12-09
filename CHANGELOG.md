@@ -6,8 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- A JDK class that has hooks but cannot be changed now fails the agent closed (every
+  application crypto call is refused, with the reason on stderr). Byte Buddy's errors were
+  dropped, and such a class was left unhooked.
+
 ### Performance
 
+- The agent adds its hooks with ASM instead of Byte Buddy. Byte Buddy loaded about 1,100
+  classes of its own at start-up and the JIT compiled them; ASM is 41 classes, and the agent
+  jar shrinks from 4.9 MB to 0.2 MB. Hooks and the classes they go on are unchanged. ASM is
+  shaded and relocated like Byte Buddy was, and its BSD licence is in the jar
+  (`META-INF/LICENSE-asm.txt`).
 - JVM start-up with the agent costs less. CPU is 25 % lower on a small program and 28 % lower
   on one that loads 6000 classes; wall time is 17 % and 25 % lower (Temurin 21, CI runner).
   Most of the cost was in matching each class the JVM loads against the hooks' class
