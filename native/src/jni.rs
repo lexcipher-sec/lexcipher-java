@@ -121,6 +121,7 @@ pub extern "system" fn Java_io_github_lexciphersec_agent_Native_event<'l>(
             let shown = if item.alg.is_empty() { &alg } else { &item.alg };
             audit::event(
                 p,
+                false,
                 o.event_name(),
                 shown,
                 decision,

@@ -11,7 +11,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 lexcipher-jni = { path = "../native" }
-lexcipher-format = { git = "https://github.com/lexcipher-sec/lexcipher-openssl", tag = "v0.3.0" }
+lexcipher-format = { git = "https://github.com/lexcipher-sec/lexcipher-openssl", rev = "7f3dea7970eba3b506f7c097891ffb935c790d28" }
 
 # Not part of the main workspace: needs nightly and libFuzzer.
 [workspace]

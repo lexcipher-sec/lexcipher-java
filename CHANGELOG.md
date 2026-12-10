@@ -71,6 +71,16 @@ All notable changes to this project are documented here. The format follows
   (libraries such as Tomcat ask for `SHA1PRNG` by name). The JDK's randomness keeps working
   without a valid policy. Layer 1 sets `securerandom.drbg.config` to an allowed mechanism when Hash_DRBG
   is denied.
+- Finite-field DH key sizes follow the policy's `dh.keygen` and `dh.keyexch` rules (policy format
+  v4, lexcipher-openssl 0.4.0). `KeyPairGenerator("DH")` and `KeyAgreement("DH")` refuse a prime
+  below `min_bits` (`KeyTooSmall`) or above `max_bits` (`KeyTooLarge`), on every provider. The
+  audit event is `java-dh`. Layer 1 raises the TLS DHE floor (`jdk.tls.ephemeralDHKeySize`) to the
+  enforced `dh.keyexch.min_bits` when it is above the smallest allowed ffdhe group.
+
+### Changed
+
+- Needs a policy compiled by lexcipherctl 0.4.0 or later (format v4). A v3 `policy.bin` is refused
+  at load, as on the OpenSSL side; recompile it with the new `lexcipherctl`.
 
 ### Fixed
 

@@ -507,6 +507,87 @@ public class Suite {
         return v.startsWith("1.") ? Integer.parseInt(v.substring(2)) : Integer.parseInt(v);
     }
 
+    /**
+     * A DH key pair on a {@code bits}-bit odd modulus, built from specs, never generated. Not a
+     * real group: only {@code KeyAgreement.init} is called with it, where the size is judged.
+     */
+    static KeyPair dhImported(int bits) throws Exception {
+        BigInteger p = BigInteger.ONE.shiftLeft(bits - 1).add(BigInteger.valueOf(0xD3));
+        BigInteger g = BigInteger.valueOf(2), x = BigInteger.valueOf(0x12345679);
+        KeyFactory kf = KeyFactory.getInstance("DH");
+        return new KeyPair(kf.generatePublic(new javax.crypto.spec.DHPublicKeySpec(g.modPow(x, p), p, g)),
+            kf.generatePrivate(new javax.crypto.spec.DHPrivateKeySpec(x, p, g)));
+    }
+
+    static String dhInit(int bits) throws Exception {
+        KeyAgreement ka = KeyAgreement.getInstance("DH");
+        ka.init(dhImported(bits).getPrivate());
+        return "init";
+    }
+
+    static String dhGen(int bits) throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("DH");
+        g.initialize(bits);
+        KeyPair kp = g.generateKeyPair();
+        return "DH-" + ((javax.crypto.interfaces.DHKey) kp.getPublic()).getParams().getP().bitLength();
+    }
+
+    /** Refused, and by lexcipher for {@code why} (not by the JDK's own limits). */
+    static String refusedFor(String why, X f) throws Exception {
+        Object o;
+        try {
+            o = f.run();
+        } catch (Exception e) {
+            Throwable c = e;
+            while (c.getCause() != null) c = c.getCause();
+            String m = String.valueOf(c.getMessage());
+            if (m.contains("lexcipher") && m.contains(why)) return "refused: " + why;
+            throw new IllegalStateException("refused for another reason: " + m, e);
+        }
+        throw new IllegalStateException("not refused: " + o);
+    }
+
+    /** An RSA public key with a {@code bits}-bit modulus that no provider would generate. */
+    static java.security.interfaces.RSAPublicKey rsaPublicOnly(final int bits) {
+        return new java.security.interfaces.RSAPublicKey() {
+            public BigInteger getModulus() { return BigInteger.ONE.shiftLeft(bits - 1).setBit(0); }
+            public BigInteger getPublicExponent() { return BigInteger.valueOf(65537); }
+            public String getAlgorithm() { return "RSA"; }
+            public String getFormat() { return null; }
+            public byte[] getEncoded() { return null; }
+        };
+    }
+
+    /**
+     * Mode {@code dh-size} (policy strict-dh3072): DH is allowed, from 3072 to 8192 bits.
+     * Java 8 has no precomputed 3072-bit DH parameters, so key generation is left to 9+.
+     */
+    static void dhSize() throws Exception {
+        E A = E.ALLOW;
+        t("KeyAgreement DH init, imported 2048-bit key (dh.keyexch)", A, () -> refusedFor("KeyTooSmall", () -> dhInit(2048)));
+        t("KeyAgreement DH init, imported 3072-bit key", A, () -> dhInit(3072));
+        t("KeyAgreement DH init, imported 8192-bit key", A, () -> dhInit(8192));
+        if (javaFeature() >= 9) {
+            t("KeyPairGenerator DH 2048 (dh.keygen)", A, () -> refusedFor("KeyTooSmall", () -> dhGen(2048)));
+            t("KeyPairGenerator DH 3072", A, () -> dhGen(3072));
+            t("DH agreement, two 3072-bit keys", A, () -> {
+                KeyPairGenerator g = KeyPairGenerator.getInstance("DH");
+                g.initialize(3072);
+                KeyPair a = g.generateKeyPair();
+                KeyPairGenerator g2 = KeyPairGenerator.getInstance("DH");
+                g2.initialize(((javax.crypto.interfaces.DHKey) a.getPublic()).getParams());
+                KeyPair b = g2.generateKeyPair();
+                KeyAgreement ka = KeyAgreement.getInstance("DH");
+                ka.init(a.getPrivate());
+                ka.doPhase(b.getPublic(), true);
+                return ka.generateSecret().length + " bytes";
+            });
+        }
+        t("KeyAgreement ECDH unaffected by the DH rule", A, () -> agree("EC", new ECGenParameterSpec("secp384r1"), "ECDH").length + " bytes");
+        System.out.println(bad == 0 ? "RESULT: " + total + " cases as expected" : "RESULT: " + bad + " of " + total + " unexpected");
+        System.exit(bad == 0 ? 0 : 1);
+    }
+
     public static void main(String[] a) throws Exception {
         mode = a[0];
         boolean closed = mode.equals("closed");
@@ -516,6 +597,10 @@ public class Suite {
         E OK = closed ? D : A;
         System.out.println("java " + System.getProperty("java.version") + ", policy mode " + mode);
         Security.addProvider(new org.bouncycastle.jce.provider.BouncyCastleProvider());
+        if (mode.equals("dh-size")) {
+            dhSize();
+            return;
+        }
 
         System.out.println("-- JDK providers");
         t("MessageDigest SHA-256", OK, () -> MessageDigest.getInstance("SHA-256").digest(new byte[1]));
@@ -558,6 +643,13 @@ public class Suite {
         t("Mac HmacSHA256, 4-byte key (hmac rule audit)", OK, () -> { Mac m = Mac.getInstance("HmacSHA256"); m.init(new SecretKeySpec(new byte[4], "HmacSHA256")); return m.doFinal(); });
         t("Mac HmacMD5", strict(D), () -> { Mac m = Mac.getInstance("HmacMD5"); m.init(new SecretKeySpec(new byte[32], "HmacMD5")); return m.doFinal(); });
         t("KeyAgreement DH", strict(D), () -> KeyAgreement.getInstance("DH"));
+        t("KeyAgreement DH init, imported 3072-bit key (DH table)", strict(D), () -> dhInit(3072));
+        if (javaFeature() >= 9) t("KeyPairGenerator DH 3072 (DH table)", strict(D), () -> dhGen(3072));
+        // rsa.asym_cipher max_bits 16384: a peer key no JDK would generate, refused before any math.
+        if (mode.startsWith("strict")) {
+            t("Cipher RSA OAEP init, 16448-bit public key (max_bits)", A,
+                () -> refusedFor("KeyTooLarge", () -> { Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding").init(Cipher.ENCRYPT_MODE, rsaPublicOnly(16448)); return null; }));
+        }
         t("SecretKeyFactory PBKDF2WithHmacSHA256, 600000 iterations", OK, () -> SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(new PBEKeySpec("p".toCharArray(), new byte[16], 600000, 256)));
         t("SecretKeyFactory PBKDF2WithHmacSHA256, 1 iteration", strict(D), () -> SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(new PBEKeySpec("p".toCharArray(), new byte[16], 1, 256)));
         t("Cipher PBEWithHmacSHA256AndAES_128, PBEParameterSpec 100000", OK, () -> pbeCipher(100000, 16, false));
