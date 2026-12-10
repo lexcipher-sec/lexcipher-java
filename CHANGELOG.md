@@ -14,6 +14,19 @@ All notable changes to this project are documented here. The format follows
 
 ### Performance
 
+- `MessageDigest.getInstance`, `Mac.init` and `SecureRandom.getInstance` cost less with the
+  agent. An allowed answer is remembered where it is asked: per `Provider.Service`, per
+  `getInstance` name and, for SPI classes built directly, per class (`ClassValue`, so classes
+  are never kept alive). An allow does not depend on the caller, so it is the same answer on
+  the next call. Refusals and audited answers are never remembered: they are decided, and
+  reported, every time. Adding or removing a provider decides every remembered answer again,
+  and so does a policy error found later. `DRBG` is remembered with the mechanism
+  `securerandom.drbg.config` gave it, and decided again if the property changes.
+  - `MessageDigest`'s own wrapper class extends `MessageDigestSpi`, so every
+    `getInstance` also went through the SPI hook and the provider lookup for a class no
+    provider names. It is remembered now too.
+  - `Mac.init` no longer upper-cases the algorithm name and allocates a lookup key on every
+    call: HMAC answers are kept per key length, like `Cipher.init` per key size.
 - The agent adds its hooks with ASM instead of Byte Buddy. Byte Buddy loaded about 1,100
   classes of its own at start-up and the JIT compiled them; ASM is 41 classes, and the agent
   jar shrinks from 4.9 MB to 0.2 MB. Hooks and the classes they go on are unchanged. ASM is
@@ -54,6 +67,10 @@ All notable changes to this project are documented here. The format follows
   unknown curve. A test now checks every curve of the table against its published order.
 
 ### Tests
+
+- Remembered allows: 5000 allowed rounds of `getInstance` and `Mac.init`, then refused and
+  audited calls are still refused and reported; an SPI class built before a provider names it
+  is decided again once one does; `DRBG` after `securerandom.drbg.config` changes.
 
 - An SPI object of each JCA base made by reflection, with no service and no `getInstance`
   (`MessageDigestSpi`, `SignatureSpi`, `MacSpi`, `KeyAgreementSpi`, `KeyPairGeneratorSpi`,
