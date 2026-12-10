@@ -271,7 +271,7 @@ dependencies = [
 [[package]]
 name = "lexcipher-format"
 version = "0.3.1"
-source = "git+https://github.com/lexcipher-sec/lexcipher-openssl?rev=8f80ecea80867418dc8112a46f10c038136ef52c#8f80ecea80867418dc8112a46f10c038136ef52c"
+source = "git+https://github.com/lexcipher-sec/lexcipher-openssl?rev=7f3dea7970eba3b506f7c097891ffb935c790d28#7f3dea7970eba3b506f7c097891ffb935c790d28"
 dependencies = [
  "zerocopy",
 ]
