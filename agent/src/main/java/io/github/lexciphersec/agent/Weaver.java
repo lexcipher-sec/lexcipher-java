@@ -113,6 +113,24 @@ final class Weaver implements ClassFileTransformer {
     }
 
     /** Tags of a loaded class: its own and its supertypes' (Class objects, no class file read). */
+    /**
+     * Supertypes in these JDK packages carry no tag (SSL types, the SPIs and Bouncy Castle live
+     * elsewhere), so their class files are never read: most classes extend or implement one.
+     */
+    static boolean untagged(String internal) {
+        return internal.startsWith("java/lang/") || internal.startsWith("java/util/") || internal.startsWith("java/io/")
+            || internal.startsWith("java/nio/") || internal.startsWith("java/time/") || internal.startsWith("java/text/");
+    }
+
+    /** {@link #wants} for a loaded class: its tags are computed only when its name does not decide. */
+    static boolean wants(Class<?> c) {
+        String n = c.getName();
+        if (ignored(n)) return false;
+        if (byName(n)) return true;
+        boolean concrete = !c.isInterface() && !java.lang.reflect.Modifier.isAbstract(c.getModifiers());
+        return concrete && wants(n, tags(c), true);
+    }
+
     static int tags(Class<?> c) {
         int t = 0;
         for (Class<?> k = c; k != null; k = k.getSuperclass()) {
@@ -438,7 +456,7 @@ final class Weaver implements ClassFileTransformer {
 
     /** Tags of the type named (internal name), as seen from that loader; 0 if unreadable. */
     int tagsOf(String internal, ClassLoader loader, int depth) {
-        if (internal == null || internal.equals("java/lang/Object") || depth > 64) return 0;
+        if (internal == null || depth > 64 || untagged(internal)) return 0;
         Map<String, Integer> cache = tagCache(loader);
         Integer t = cache.get(internal);
         if (t != null) return t;

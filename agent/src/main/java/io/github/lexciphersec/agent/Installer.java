@@ -3,15 +3,12 @@ package io.github.lexciphersec.agent;
 
 import java.io.File;
 import java.lang.instrument.Instrumentation;
-import java.lang.reflect.Method;
 import java.security.Security;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 
 /** Runs once at {@code premain}, from the boot class path. */
@@ -27,6 +24,22 @@ public final class Installer {
         "java.security.cert.CertPathValidator", "java.security.cert.CertPathBuilder",
     };
 
+    /**
+     * Java 9+: the module calls go through {@link Modules9}, compiled for Java 9, which makes
+     * them directly. Through reflection, the first call of the six-argument
+     * {@code redefineModule} generated a method handle form at start-up (about 25 ms).
+     */
+    private static final boolean MODULES = hasModules();
+
+    private static boolean hasModules() {
+        try {
+            Class.forName("java.lang.Module", false, null);
+            return true;
+        } catch (ClassNotFoundException e) {
+            return false;
+        }
+    }
+
     public static void install(Instrumentation inst, String args, File jar) throws Exception {
         long t0 = System.nanoTime();
         Hooks.enter(); // nothing we do here is checked
@@ -39,7 +52,7 @@ public final class Installer {
             if (Hooks.randEnforce && !rand.equalsIgnoreCase("enforce")) {
                 System.err.println("lexcipher: -Dlexcipher.securerandom=" + rand + " is neither audit nor enforce; enforcing");
             }
-            openJavaLang(inst);
+            if (MODULES) Modules9.openJavaLang(inst);
             String err = Native.LOAD_ERROR;
             if (err == null) err = Native.init(System.getProperty("lexcipher.policy"));
             Hooks.policyError = err;
@@ -55,7 +68,7 @@ public final class Installer {
                     // not in this Java version
                 }
             }
-            readsAgent(inst);
+            if (MODULES) Modules9.readsAgent(inst);
             weave(inst);
         } finally {
             Hooks.exit();
@@ -113,52 +126,7 @@ public final class Installer {
         return b.toString();
     }
 
-    /**
-     * Java 9+: code inlined into named modules ({@code java.base}, {@code jdk.crypto.ec}, an
-     * application module with Bouncy Castle) must be able to read the boot class path's
-     * unnamed module, where {@link Hooks} lives.
-     */
-    private static void readsAgent(Instrumentation inst) throws Exception {
-        Method getModule;
-        try {
-            getModule = Class.class.getMethod("getModule");
-        } catch (NoSuchMethodException e) {
-            return; // Java 8
-        }
-        Object ours = getModule.invoke(Hooks.class);
-        Class<?> moduleClass = Class.forName("java.lang.Module");
-        Class<?> layerClass = Class.forName("java.lang.ModuleLayer");
-        Object boot = layerClass.getMethod("boot").invoke(null);
-        @SuppressWarnings("unchecked")
-        Set<Object> modules = (Set<Object>) layerClass.getMethod("modules").invoke(boot);
-        Method redefine = Instrumentation.class.getMethod("redefineModule", moduleClass, Set.class, Map.class, Map.class, Set.class, Map.class);
-        Method modifiable = Instrumentation.class.getMethod("isModifiableModule", moduleClass);
-        for (Object m : modules) {
-            if (!(Boolean) modifiable.invoke(inst, m)) continue;
-            redefine.invoke(inst, m, Collections.singleton(ours), Collections.emptyMap(), Collections.emptyMap(),
-                Collections.emptySet(), Collections.emptyMap());
-        }
-    }
 
-    /**
-     * Java 9+: open {@code java.lang} to the boot class path's unnamed module, so that
-     * {@link Native} can load the library on behalf of {@code java.base}. Java 24+ warns about
-     * JNI from unnamed modules (JEP 472), and an agent cannot use the
-     * {@code Enable-Native-Access} manifest attribute; granting native access to all unnamed
-     * modules would also grant it to the application, which is not ours to decide.
-     */
-    private static void openJavaLang(Instrumentation inst) {
-        try {
-            Method getModule = Class.class.getMethod("getModule");
-            Class<?> moduleClass = Class.forName("java.lang.Module");
-            Object base = getModule.invoke(Object.class), ours = getModule.invoke(Hooks.class);
-            Method redefine = Instrumentation.class.getMethod("redefineModule", moduleClass, Set.class, Map.class, Map.class, Set.class, Map.class);
-            redefine.invoke(inst, base, Collections.emptySet(), Collections.emptyMap(),
-                Collections.singletonMap("java.lang", Collections.singleton(ours)), Collections.emptySet(), Collections.emptyMap());
-        } catch (Throwable t) {
-            // Java 8: nothing to open
-        }
-    }
 
     /**
      * Hooks every class that is loaded from now on, and retransforms the ones already loaded.
@@ -174,19 +142,21 @@ public final class Installer {
         for (int pass = 0; pass < 8; pass++) {
             List<Class<?>> todo = new ArrayList<Class<?>>();
             for (Class<?> c : inst.getAllLoadedClasses()) {
-                if (done.contains(c) || !inst.isModifiableClass(c) || c.isArray() || c.isPrimitive()) continue;
-                done.add(c);
-                String n = c.getName();
-                if (Weaver.wants(n, Weaver.tags(c), !c.isInterface() && !java.lang.reflect.Modifier.isAbstract(c.getModifiers()))) {
-                    todo.add(c);
-                }
+                if (c.isArray() || c.isPrimitive() || !done.add(c)) continue;
+                if (Weaver.wants(c) && inst.isModifiableClass(c)) todo.add(c);
             }
             if (todo.isEmpty()) break;
-            for (Class<?> c : todo) {
-                try {
-                    inst.retransformClasses(c);
-                } catch (Throwable t) {
-                    w.failed.put(c.getName(), String.valueOf(t));
+            // One VM operation for the whole pass; if it fails, class by class so a class
+            // that cannot be retransformed does not keep the others unhooked.
+            try {
+                inst.retransformClasses(todo.toArray(new Class<?>[0]));
+            } catch (Throwable batch) {
+                for (Class<?> c : todo) {
+                    try {
+                        inst.retransformClasses(c);
+                    } catch (Throwable t) {
+                        w.failed.put(c.getName(), String.valueOf(t));
+                    }
                 }
             }
         }
@@ -214,16 +184,25 @@ public final class Installer {
     }
 
     /** Loads the weaver's own classes before it is a transformer (none of them is hooked). */
+    /**
+     * Loads ASM's reading and writing paths before the transformer is added, so no class is
+     * loaded inside a transformation that this one would otherwise wait on. A class made here,
+     * shaped like {@code javax.crypto.Mac} with one {@code init(Key)}, is woven: reading the
+     * real class file only to warm up costs a resource lookup in the runtime image.
+     */
     private static void warmUp(Weaver w) {
         try {
-            String n = "javax/crypto/Mac.class";
-            java.io.InputStream in = ClassLoader.getSystemResourceAsStream(n);
-            if (in == null) return;
-            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            for (int k; (k = in.read(buf)) > 0; ) out.write(buf, 0, k);
-            in.close();
-            Weaver.weave(new org.objectweb.asm.ClassReader(out.toByteArray()), "javax.crypto.Mac",
+            org.objectweb.asm.ClassWriter cw = new org.objectweb.asm.ClassWriter(0);
+            cw.visit(org.objectweb.asm.Opcodes.V1_8, org.objectweb.asm.Opcodes.ACC_PUBLIC, "javax/crypto/Mac", null,
+                "java/lang/Object", new String[] {"java/lang/Cloneable"});
+            org.objectweb.asm.MethodVisitor mv = cw.visitMethod(org.objectweb.asm.Opcodes.ACC_PUBLIC | org.objectweb.asm.Opcodes.ACC_FINAL,
+                "init", "(Ljava/security/Key;)V", null, null);
+            mv.visitCode();
+            mv.visitInsn(org.objectweb.asm.Opcodes.RETURN);
+            mv.visitMaxs(0, 2);
+            mv.visitEnd();
+            cw.visitEnd();
+            Weaver.weave(new org.objectweb.asm.ClassReader(cw.toByteArray()), "javax.crypto.Mac",
                 Weaver.hooks("javax.crypto.Mac", 0, false));
             w.tagsOf("javax/crypto/Mac", null, 0);
         } catch (Throwable t) {
