@@ -6,8 +6,6 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * The canonicalisation the coverage proof assumes ({@code tools/inventory/resolve.py}; keep
@@ -18,8 +16,11 @@ import java.util.regex.Pattern;
 final class Names {
     private Names() {}
 
-    private static final Pattern WORD_BITS = Pattern.compile("^([A-Za-z]+?)(\\d*)$");
     private static final String[] MODES = {"CBC", "ECB", "CFB", "OFB", "CTR", "GCM", "CCM", "WRAPPAD", "WRAP", "GCFB", "OCB"};
+
+    private static boolean isAsciiLetter(char c) {
+        return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z';
+    }
 
     /** Matches {@code ^(OID\.)?[0-9]+(\.[0-9]+)+$} without allocating a regex {@code Matcher}. */
     static boolean isOid(String s) {
@@ -55,9 +56,15 @@ final class Names {
         if (d < 0) return null;
         String outer = simple.substring(0, d), inner = simple.substring(d + 1);
         if (inner.contains("with")) return inner.replace("AndSharedInfo", "");
-        Matcher m = WORD_BITS.matcher(inner);
-        if (!m.matches()) return null;
-        String word = m.group(1).toUpperCase(Locale.ROOT), bits = m.group(2);
+        // ^([A-Za-z]+)([0-9]*)$ without java.util.regex (22 classes at start-up).
+        int n = 0;
+        while (n < inner.length() && isAsciiLetter(inner.charAt(n))) n++;
+        if (n == 0) return null;
+        for (int i = n; i < inner.length(); i++) {
+            char c = inner.charAt(i);
+            if (c < '0' || c > '9') return null;
+        }
+        String word = inner.substring(0, n).toUpperCase(Locale.ROOT), bits = inner.substring(n);
         String o = outer.toUpperCase(Locale.ROOT);
         if (type.equals("KeyGenerator") && (word.equals("KEYGEN") || word.equals("KEYGENERATOR"))) {
             return !bits.isEmpty() && word.equals("KEYGEN") ? o + "_" + bits : o;

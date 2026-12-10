@@ -14,6 +14,19 @@ All notable changes to this project are documented here. The format follows
 
 ### Performance
 
+- The agent installs faster: about 75 ms less JVM start-up on a small program (Temurin 21,
+  local measurement; most of the remaining cost is the JVM's own for any `-javaagent`).
+  - The classes already loaded at start-up are retransformed in one call instead of one
+    call per class: each call was a separate VM operation.
+  - On Java 9+, the module calls (`redefineModule`) are made directly by a class compiled for
+    Java 9 (`Modules9`, loaded only there). Through reflection, the first call of the
+    six-argument `redefineModule` generated a method handle form at start-up (about 25 ms).
+  - Choosing which loaded classes to hook decides by name first and looks at a class's
+    hierarchy only when the name does not decide.
+  - A supertype in `java.lang`, `java.util`, `java.io`, `java.nio`, `java.time` or
+    `java.text` carries no tag, so its class file is no longer read to find out.
+  - The warm-up weaves a class made in memory instead of reading `javax/crypto/Mac.class`.
+  - Naming a provider's service from its class no longer uses `java.util.regex`.
 - `MessageDigest.getInstance`, `Mac.init` and `SecureRandom.getInstance` cost less with the
   agent. An allowed answer is remembered where it is asked: per `Provider.Service`, per
   `getInstance` name and, for SPI classes built directly, per class (`ClassValue`, so classes

@@ -44,6 +44,19 @@
           <release>8</release>
           <compilerArgs><arg>-Xlint:all,-options,-processing,-classfile</arg><arg>-Werror</arg></compilerArgs>
         </configuration>
+        <executions>
+          <!-- Modules9: the module calls, made directly on Java 9+ (loaded only there). It uses
+               nothing else of the agent, so it is compiled first and Installer can call it. -->
+          <execution>
+            <id>java9</id>
+            <phase>process-sources</phase>
+            <goals><goal>compile</goal></goals>
+            <configuration>
+              <release>9</release>
+              <compileSourceRoots><compileSourceRoot>${project.basedir}/src/main/java9</compileSourceRoot></compileSourceRoots>
+            </configuration>
+          </execution>
+        </executions>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
