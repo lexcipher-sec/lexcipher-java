@@ -11,7 +11,7 @@
 
 use lexcipher_format::model::padding;
 use lexcipher_format::registry::{self, AlgClass};
-use lexcipher_format::{AlgMode, DhOp, Payload, RsaOp, RuleMode};
+use lexcipher_format::{AlgMode, DhOp, EcOp, Payload, RsaOp, RuleMode};
 
 fn denied(p: &Payload, class: AlgClass, name: &str) -> bool {
     let idx = registry::lookup(class, name).map(|d| d.idx);
@@ -144,6 +144,69 @@ fn rsa_kex_denied(p: &Payload) -> bool {
 }
 
 /// OpenSSL TLS signature-scheme names that the JDK spells differently.
+/// TLS signature scheme → (EC curve in the registry, or `None` for RSA; digest).
+fn scheme_parts(n: &str) -> Option<(Option<&'static str>, &'static str)> {
+    let digest = match n.rsplit('_').next()? {
+        "sha256" => "SHA2-256",
+        "sha384" => "SHA2-384",
+        "sha512" => "SHA2-512",
+        _ => return None,
+    };
+    let curve = if n.starts_with("rsa_") {
+        None
+    } else {
+        Some(match n {
+            "ecdsa_secp256r1_sha256" => "P-256",
+            "ecdsa_secp384r1_sha384" => "P-384",
+            "ecdsa_secp521r1_sha512" => "P-521",
+            "ecdsa_brainpoolP256r1tls13_sha256" => "brainpoolP256r1",
+            "ecdsa_brainpoolP384r1tls13_sha384" => "brainpoolP384r1",
+            "ecdsa_brainpoolP512r1tls13_sha512" => "brainpoolP512r1",
+            _ => return None,
+        })
+    };
+    Some((curve, digest))
+}
+
+/// Schemes a certificate chain may be signed with under an enforced `x509.chain_signature`:
+/// digest in the rule, curve allowed by an enforced `ec.verify`, key type not denied.
+///
+/// JSSE has one list, `jdk.tls.*.SignatureSchemes`, for handshake signatures, the
+/// `signature_algorithms_cert` extension and its own certificate-path check. OpenSSL applies
+/// `tls.signature_algorithms` to the handshake only and `x509.chain_signature` to chains, so
+/// a list of handshake schemes alone made Java refuse chains OpenSSL accepts (a P-384 CA under
+/// a P-521-only profile). The hooks still decide every signature by `ec.*` / `rsa.*`.
+fn chain_schemes(p: &Payload) -> Vec<&'static str> {
+    let r = &p.x509;
+    if !enforced(r.mode) || r.chain_digests.is_empty() {
+        return Vec::new();
+    }
+    let ec_verify = &p.ec[EcOp::Verify as usize];
+    registry::in_class(AlgClass::TlsSigalg)
+        .map(|d| d.canonical())
+        .filter(|n| {
+            let Some((curve, digest)) = scheme_parts(n) else {
+                return false;
+            };
+            let d_ok = registry::lookup(AlgClass::Digest, digest)
+                .is_some_and(|d| r.chain_digests.contains(d.idx));
+            let key_ok = match curve {
+                None => !denied(p, AlgClass::Keymgmt, "RSA"),
+                Some(c) => {
+                    let curve_ok = registry::lookup(AlgClass::Curve, c)
+                        .is_some_and(|d| ec_verify.curves.contains(d.idx));
+                    let digest_ok = ec_verify.digests.is_empty()
+                        || registry::lookup(AlgClass::Digest, digest)
+                            .is_some_and(|d| ec_verify.digests.contains(d.idx));
+                    !denied(p, AlgClass::Keymgmt, "EC")
+                        && (!enforced(ec_verify.mode) || (curve_ok && digest_ok))
+                }
+            };
+            d_ok && key_ok
+        })
+        .collect()
+}
+
 fn java_sigalg(n: &str) -> &str {
     match n {
         "rsa_pkcs1_sha224" => "rsa_sha224",
@@ -211,7 +274,13 @@ pub fn render(p: &Payload) -> String {
             out += &format!("P jdk.tls.namedGroups {g}\n");
         }
         if !p.tls.sigalgs.is_empty() {
-            let s = list(AlgClass::TlsSigalg, &p.tls.sigalgs, java_sigalg).join(",");
+            let mut l = list(AlgClass::TlsSigalg, &p.tls.sigalgs, java_sigalg);
+            for c in chain_schemes(p) {
+                if !l.iter().any(|x| x == java_sigalg(c)) {
+                    l.push(java_sigalg(c).to_string());
+                }
+            }
+            let s = l.join(",");
             out += &format!("P jdk.tls.client.SignatureSchemes {s}\n");
             out += &format!("P jdk.tls.server.SignatureSchemes {s}\n");
         }
