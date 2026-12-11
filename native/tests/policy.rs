@@ -2,7 +2,7 @@
 use lexcipher_format::builder::PolicyBuilder;
 use lexcipher_format::layout::{AlgSet, PAYLOAD_LEN};
 use lexcipher_format::registry::{self, AlgClass};
-use lexcipher_format::{AlgMode, Backend, DhOp, RsaOp, RuleMode, SigAlg};
+use lexcipher_format::{AlgMode, Backend, DhOp, EcOp, RsaOp, RuleMode, SigAlg};
 use lexcipher_jni::{layer1, policy};
 use p384::ecdsa::{Signature, SigningKey, signature::Signer};
 use p384::pkcs8::DecodePrivateKey;
@@ -405,4 +405,41 @@ fn layer1_picks_a_drbg_mechanism_the_policy_accepts() {
     assert!(layer1::render(ctr.payload()).contains("E securerandom.drbg.config CTR_DRBG\n"));
     // No DRBG allowed: left to Layer 2, which refuses DRBG.
     assert!(!layer1::render(builder().payload()).contains("securerandom"));
+}
+
+#[test]
+fn signature_schemes_include_chain_schemes() {
+    // A P-521-only handshake (ADVANCED-style) with P-384 CAs allowed by x509 + ec.verify:
+    // JSSE uses one list for handshake, signature_algorithms_cert and path checks, so the
+    // CA's scheme must be in it, or Java refuses chains OpenSSL accepts.
+    let b = builder()
+        .alg(AlgClass::Keymgmt, "EC", AlgMode::Allow)
+        .unwrap()
+        .tls(
+            set(AlgClass::TlsGroup, &["secp521r1"]),
+            set(AlgClass::TlsSigalg, &["ecdsa_secp521r1_sha512", "ed448"]),
+            13,
+            RuleMode::Enforce,
+        )
+        .x509_chain(
+            set(AlgClass::Digest, &["SHA2-384", "SHA2-512"]),
+            RuleMode::Enforce,
+        )
+        .ec(
+            EcOp::Verify,
+            set(AlgClass::Curve, &["P-521", "P-384"]),
+            RuleMode::Enforce,
+        );
+    let out = layer1::render(b.payload());
+    let l = out
+        .lines()
+        .find(|l| l.starts_with("P jdk.tls.client.SignatureSchemes "))
+        .unwrap_or_else(|| panic!("{out}"));
+    for s in ["ecdsa_secp521r1_sha512", "ed448", "ecdsa_secp384r1_sha384"] {
+        assert!(l.split([' ', ',']).any(|t| t == s), "{s} missing: {l}");
+    }
+    // P-256 is not allowed by ec.verify, SHA-256 not by x509: neither may appear.
+    for s in ["ecdsa_secp256r1_sha256", "rsa_pss_rsae_sha256"] {
+        assert!(!l.contains(s), "{s} present: {l}");
+    }
 }
