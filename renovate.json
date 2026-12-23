@@ -1,4 +1,31 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["local>lexcipher-sec/renovate-config"]
+  "extends": [
+    "local>lexcipher-sec/renovate-config"
+  ],
+  "packageRules": [
+    {
+      "description": "jni 0.22 rewrote the JNI API (EnvUnowned); keep it out of the rust-crates group so the port gets its own PR",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
+        "jni"
+      ],
+      "groupName": "jni"
+    },
+    {
+      "description": "release.yml builds on the oldest supported EL (9) so one rpm installs on EL9 and EL10; do not move it to a newer major",
+      "matchFileNames": [
+        ".github/workflows/release.yml"
+      ],
+      "matchPackageNames": [
+        "almalinux"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
+    }
+  ]
 }
