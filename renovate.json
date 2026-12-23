@@ -1,4 +1,19 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["local>lexcipher-sec/renovate-config"]
+  "extends": [
+    "local>lexcipher-sec/renovate-config"
+  ],
+  "packageRules": [
+    {
+      "description": "jni 0.22 rewrote the JNI API (EnvUnowned); keep it out of the rust-crates group so the port gets its own PR",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
+        "jni"
+      ],
+      "groupName": null,
+      "groupSlug": null
+    }
+  ]
 }
