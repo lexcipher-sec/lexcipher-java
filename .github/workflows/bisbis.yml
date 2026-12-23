@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   bisbis:
     if: github.event.issue.pull_request && contains(github.event.comment.body, '@bisbis')
-    uses: lexcipher-sec/bisbis/.github/workflows/bisbis.yml@af3dbdc8a8e8f3c69f4d7c6b11f6cdc5e4bbbd52 # main
+    uses: lexcipher-sec/bisbis/.github/workflows/bisbis.yml@72bbd440bf092a68452e8090d613ddf7f09e5368 # main
     permissions:
       contents: read
       issues: write
