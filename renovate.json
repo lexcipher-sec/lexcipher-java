@@ -12,8 +12,7 @@
       "matchPackageNames": [
         "jni"
       ],
-      "groupName": null,
-      "groupSlug": null
+      "groupName": "jni"
     }
   ]
 }
