@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0-alpha.6] - 2026-12-23
+
 ### Security
 
 - A JDK class that has hooks but cannot be changed now fails the agent closed (every
@@ -81,6 +83,9 @@ All notable changes to this project are documented here. The format follows
 
 - Needs a policy compiled by lexcipherctl 0.4.0 or later (format v4). A v3 `policy.bin` is refused
   at load, as on the OpenSSL side; recompile it with the new `lexcipherctl`.
+- Dependencies: GitHub Actions updates (checkout v7, setup-java v6, cache v6, labeler v7,
+  attest-build-provenance v4), maven-jar-plugin 3.5.1, and non-major Rust crates. `jni` stays
+  at 0.21 (the 0.22 API port is #68).
 
 ### Fixed
 
@@ -275,7 +280,8 @@ installable package yet.
 
 - `p384` 0.14: avoids `crypto-bigint` 0.5 (RUSTSEC-2026-0387).
 
-[Unreleased]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.5...HEAD
+[Unreleased]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.6...HEAD
+[0.1.0-alpha.6]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.5...v0.1.0-alpha.6
 [0.1.0-alpha.5]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.4...v0.1.0-alpha.5
 [0.1.0-alpha.4]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.3...v0.1.0-alpha.4
 [0.1.0-alpha.3]: https://github.com/lexcipher-sec/lexcipher-java/compare/v0.1.0-alpha.2...v0.1.0-alpha.3
